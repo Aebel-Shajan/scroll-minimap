@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scroll Minimap: a bird's-eye map for any page</title>
+<meta name="description" content="A Chrome extension that draws a live minimap of the page you're on. Click or drag it to get around.">
+<meta property="og:title" content="Scroll Minimap">
+<meta property="og:description" content="A Chrome extension that draws a live minimap of the page you're on.">
+<meta property="og:image" content="https://aebel-shajan.github.io/scroll-minimap/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#1f4429">
+<link rel="icon" href="icon.png">
+<link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- A swift seen from above, as tall as the page. Only the minimap shows it whole. -->
+<svg class="bird" viewBox="0 0 1000 4000" preserveAspectRatio="none" aria-hidden="true">
+  <path d="M30 2000 C80 1945 130 1885 235 1870 C300 1850 312 1790 305 1690 C290 1180 500 480 965 40 C800 600 650 1100 625 1600 C620 1760 650 1850 720 1885 L985 1770 L850 2000 L985 2230 L720 2115 C650 2150 620 2240 625 2400 C650 2900 800 3400 965 3960 C500 3520 290 2820 305 2310 C312 2210 300 2150 235 2130 C130 2115 80 2055 30 2000 Z"/>
+</svg>
+
+<main>
+  <section class="hero">
+    <h1>See the whole page at once</h1>
+    <p class="lead">Scroll Minimap is a Chrome extension that draws a live map of whatever page you're on. The one at the side is the real thing, so go ahead and click it.</p>
+    <p class="actions">
+      <a class="button" href="https://github.com/Aebel-Shajan/scroll-minimap/releases/latest">Download for Chrome</a>
+      <a href="https://github.com/Aebel-Shajan/scroll-minimap">Source on GitHub</a>
+    </p>
+    <p>There's a bird on this page, too big to see from down here. Look at the map.</p>
+  </section>
+
+  <section id="explore">
+    <h2>Explore</h2>
+    <p>The outlined box is the part you're looking at. Click anywhere on the map to jump there, drag to move through the page, or scroll with the pointer over it.</p>
+    <form id="controls">
+      <fieldset>
+        <legend>Change this page's map</legend>
+        <label for="width">Width <output id="widthOut" for="width"></output></label>
+        <input type="range" id="width" min="60" max="260" step="10">
+        <div class="row">
+          <label><input type="radio" name="side" value="left"> Left side</label>
+          <label><input type="radio" name="side" value="right" checked> Right side</label>
+        </div>
+        <label><input type="checkbox" id="shown" checked> Show the map</label>
+      </fieldset>
+      <p id="note" role="status"></p>
+    </form>
+    <p>The extension has the same settings in its toolbar popup. <kbd>Alt</kbd> + <kbd>M</kbd> hides the map on a site and remembers your choice.</p>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <ol>
+      <li><a href="https://github.com/Aebel-Shajan/scroll-minimap/releases/latest">Download the zip</a> on a computer and unzip it into a folder you'll keep.</li>
+      <li>Open <code>chrome://extensions</code> and turn on Developer mode.</li>
+      <li>Click Load unpacked and choose the folder.</li>
+      <li>Reload any tabs you already had open.</li>
+    </ol>
+  </section>
+
+  <section id="details">
+    <h2>Details</h2>
+    <p>The map is drawn from the page's own text, images and colours, and it redraws when the page changes.</p>
+    <p>It covers the largest area that scrolls. In apps where a panel scrolls instead of the page, you get a map of the panel.</p>
+    <p>All of this happens in your browser. The extension doesn't send the pages you visit anywhere.</p>
+  </section>
+
+  <section id="limits">
+    <h2>Limits</h2>
+    <p>Some things don't show up on the map:</p>
+    <ul>
+      <li>Endless feeds have blank patches where posts haven't loaded.</li>
+      <li>Embedded frames appear as grey boxes.</li>
+      <li>Apps with their own scrolling, such as Google Docs, probably won't get a map.</li>
+      <li>Chrome doesn't allow extensions on its own pages or the Web Store.</li>
+    </ul>
+    <p>Found something else? <a href="https://github.com/Aebel-Shajan/scroll-minimap/issues">Report it on GitHub</a>.</p>
+  </section>
+</main>
+<script src="demo.js"></script>
+</body>
+</html>

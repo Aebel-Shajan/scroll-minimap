@@ -1,0 +1,61 @@
+@font-face { font-family: Overpass; src: url(overpass.woff2) format('woff2'); font-weight: 100 900; font-display: swap; }
+
+:root {
+  --down: #1f4429;      /* hillside */
+  --mown: #447a45;      /* the bird */
+  --hedge: #12291a;
+  --chalk: #f7faf3;
+  --gorse: #f6d33c;
+  --map: 160px;         /* minimap width, kept in step by demo.js */
+  --edge: clamp(20px, 6vw, 96px);
+  --gutter: calc(min(var(--map), 33.4vw) + clamp(16px, 4vw, 56px));
+}
+* { box-sizing: border-box; }
+html { background: var(--down); color: var(--chalk); -webkit-text-size-adjust: 100%; }
+body { margin: 0; position: relative; font: 500 clamp(18px, 1.1vw + 10px, 23px)/1.5 Overpass, 'Trebuchet MS', sans-serif; }
+
+.bird { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--mown); pointer-events: none; }
+
+main { position: relative; padding: 0 var(--gutter) 0 var(--edge); }
+[data-side=left] main { padding: 0 var(--edge) 0 var(--gutter); }
+
+section { min-height: 105vh; padding: 14vh 0; }
+.hero { padding-top: 11vh; }
+
+/* Headings are sized to stay readable at map scale, like place names. */
+h1, h2 { margin: 0 0 .32em; font-weight: 900; line-height: .92; letter-spacing: -.035em; }
+h1 { font-size: clamp(48px, 10.4vw, 176px); max-width: 8.5em; text-wrap: balance; }
+h2 { font-size: clamp(60px, 15vw, 240px); margin-left: -.04em; }
+
+p, ol, ul { max-width: 34em; margin: 0 0 1.1em; }
+.lead { font-size: 1.25em; line-height: 1.4; max-width: 29em; }
+li { margin-bottom: .6em; padding-left: .3em; }
+ol, ul { padding-left: 1.3em; }
+ol { font-size: 1.25em; line-height: 1.4; }
+ol ::marker { font-weight: 900; color: var(--gorse); }
+
+a { color: inherit; text-decoration-thickness: 2px; text-underline-offset: .2em; }
+a:hover { color: var(--gorse); }
+:focus-visible { outline: 3px solid var(--gorse); outline-offset: 4px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1em 1.6em; margin: 1.8em 0; }
+.button { background: var(--gorse); color: var(--hedge); font-weight: 800; text-decoration: none; padding: .8em 1.2em .7em; }
+.button:hover { background: var(--chalk); color: var(--hedge); }
+
+form { max-width: 34em; margin: 2em 0; }
+fieldset { margin: 0; padding: 1.2em 1.4em 1.3em; border: 0; background: var(--hedge); display: grid; gap: .7em; min-width: 0; }
+fieldset:disabled { opacity: .55; }
+legend { float: left; padding: 0; font-weight: 800; }
+.row { display: flex; flex-wrap: wrap; gap: .4em 1.6em; }
+input { accent-color: var(--gorse); font: inherit; }
+input[type=range] { width: 100%; margin: 0; }
+input[type=radio], input[type=checkbox] { width: 1.05em; height: 1.05em; vertical-align: -.12em; margin: 0 .35em 0 0; }
+#note { margin: .8em 0 0; }
+#note:empty { display: none; }
+kbd { font: inherit; font-weight: 800; background: var(--hedge); padding: .15em .45em .05em; }
+code { font: inherit; font-weight: 800; overflow-wrap: anywhere; }
+
+@media (max-width: 600px) {
+  section { min-height: 0; padding: 9vh 0; }
+  .lead, ol { font-size: 1.08em; }
+}
+@media print { .bird { display: none; } html { background: #fff; color: #000; } }
