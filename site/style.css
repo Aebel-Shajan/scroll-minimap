@@ -54,6 +54,33 @@ input[type=radio], input[type=checkbox] { width: 1.05em; height: 1.05em; vertica
 kbd { font: inherit; font-weight: 800; background: var(--hedge); padding: .15em .45em .05em; }
 code { font: inherit; font-weight: 800; overflow-wrap: anywhere; }
 
+/* Test cases */
+h3 { margin: 0 0 .4em; font-size: 1.1em; font-weight: 800; line-height: 1.2; }
+.bench { display: grid; grid-template-columns: minmax(11em, 15em) minmax(0, 1fr); background: var(--hedge); margin-top: 2em; font-size: max(16px, .8em); }
+.cases { padding: 1.3em 0; }
+.cases h3 { padding: 0 1.1rem; }
+.cases ul { list-style: none; margin: 0 0 1.4em; padding: 0; }
+.cases li { margin: 0; padding: 0; }
+.cases button { width: 100%; padding: .42em 1.1rem .32em; text-align: left; background: none; }
+button { font: inherit; line-height: 1.3; color: inherit; border: 0; cursor: pointer; }
+.cases button:hover { background: var(--down); }
+.cases button[aria-pressed=true] { background: var(--gorse); color: var(--hedge); font-weight: 800; }
+.cases button:focus-visible { outline-offset: -3px; outline-color: var(--chalk); }
+.viewer { padding: 1.3em 1.3em 0 .6em; min-width: 0; }
+.brief { min-height: 6.4em; }
+.brief p { margin: 0; }
+.viewer iframe { display: block; width: 100%; height: 72vh; min-height: 420px; border: 0; background: #fff; }
+.viewer .actions { margin: 1em 0 1.2em; max-width: none; gap: .6em 1.4em; }
+#caseRestart { background: none; padding: 0; text-decoration: underline 2px; text-underline-offset: .2em; }
+#caseRestart:hover { color: var(--gorse); }
+
+@media (max-width: 1000px) {
+  .bench { grid-template-columns: minmax(0, 1fr); }
+  .cases { padding-bottom: 0; }
+  .cases ul { display: flex; flex-wrap: wrap; padding: 0 .5rem; }
+  .cases button { padding-inline: .6rem; }
+  .viewer { padding: 0 1.1rem; }
+}
 @media (max-width: 600px) {
   section { min-height: 0; padding: 9vh 0; }
   .lead, ol { font-size: 1.08em; }

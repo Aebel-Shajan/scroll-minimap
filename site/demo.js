@@ -1,29 +1,13 @@
-// Runs the extension's own content script on this page, with a stand-in for the
-// few chrome.* calls it makes. The Pages workflow copies the script in from
-// extension/, so this demo always matches the released code.
-(() => {
-  const listeners = [];
+const $ = (id) => document.getElementById(id);
+
+// ---------- This page's own map ----------
+{
   const width = innerWidth < 600 ? 80 : 160;
-  const saved = { width };
-
-  window.chrome = {
-    storage: {
-      sync: {
-        get: async (defaults) => ({ ...defaults, ...saved }),
-        set: async (values) => {
-          Object.assign(saved, values);
-          const changes = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, { newValue: v }]));
-          listeners.forEach((fn) => fn(changes));
-        },
-      },
-      onChanged: { addListener: (fn) => listeners.push(fn) },
-    },
-    runtime: { onMessage: { addListener() {} } },
-  };
-  const set = (values) => chrome.storage.sync.set(values);
-
-  const $ = (id) => document.getElementById(id);
   const form = $('controls');
+  const set = startMinimap({ width }, () => {
+    form.querySelector('fieldset').disabled = true;
+    $('note').textContent = 'You already have Scroll Minimap, so this is your own map. Change it from the toolbar popup.';
+  });
   const applyWidth = (px) => {
     $('widthOut').textContent = `${px} px`;
     document.documentElement.style.setProperty('--map', `${px}px`);
@@ -38,20 +22,35 @@
     radio.onchange = () => { document.documentElement.dataset.side = radio.value; set({ side: radio.value }); };
   }
   form.onsubmit = (e) => e.preventDefault();
+}
 
-  // Visitors who already have the extension would get two maps. Keep theirs.
-  new MutationObserver((_, observer) => {
-    if (document.querySelectorAll('page-minimap').length < 2) return;
-    observer.disconnect();
-    set({ enabled: false });
-    form.querySelector('fieldset').disabled = true;
-    $('note').textContent = 'You already have Scroll Minimap, so this is your own map. Change it from the toolbar popup.';
-  }).observe(document.documentElement, { childList: true });
-
-  for (const src of ['extension/settings.js', 'extension/content.js']) {
-    const script = document.createElement('script');
-    script.src = src;
-    script.async = false;   // keep order
-    document.body.append(script);
+// ---------- Test cases ----------
+{
+  const frame = $('caseFrame');
+  const buttons = new Map();
+  const choose = (c) => {
+    for (const [id, b] of buttons) b.setAttribute('aria-pressed', id === c.id);
+    const url = `case.html?id=${c.id}`;
+    $('caseTitle').textContent = c.title;
+    $('caseExpect').textContent = c.expect;
+    $('caseOpen').href = url;
+    $('caseReport').href = 'https://github.com/Aebel-Shajan/scroll-minimap/issues/new?title=' +
+      encodeURIComponent(`Test case: ${c.title}`);
+    frame.title = `Test case: ${c.title}`;
+    // Swap the frame rather than its src, so cases don't pile up in the Back button.
+    if (frame.contentWindow && frame.src) frame.contentWindow.location.replace(url);
+    else frame.src = url;
+  };
+  for (const c of CASES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = c.title;
+    b.onclick = () => choose(c);
+    buttons.set(c.id, b);
+    const li = document.createElement('li');
+    li.append(b);
+    $(c.limit ? 'casesLimits' : 'casesWork').append(li);
   }
-})();
+  $('caseRestart').onclick = () => frame.contentWindow.location.reload();
+  choose(CASES[0]);
+}

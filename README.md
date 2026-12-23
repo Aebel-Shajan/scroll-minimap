@@ -39,3 +39,5 @@ The workflow zips the extension and publishes it on the Releases page. It fails 
 ## Homepage
 
 `site/` is published to GitHub Pages whenever it or the extension changes. Its live demo runs the real scripts from `extension/`, which the workflow copies in.
+
+The test cases on the homepage live in `site/cases.js`. Add an entry there to add a case.

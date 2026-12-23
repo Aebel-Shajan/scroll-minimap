@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Scroll Minimap test case</title>
+<link rel="icon" href="icon.png">
+<style>
+  /* Deliberately plain, so each case looks like an ordinary page. */
+  body { margin: 0; background: #fff; color: #20242c; font: 16px/1.5 system-ui, sans-serif; }
+  .swatch { height: 140px; margin: 16px 0; }
+</style>
+</head>
+<body>
+<script src="cases.js"></script>
+<script src="stand-in.js"></script>
+<script>
+  const chosen = CASES.find((c) => c.id === new URLSearchParams(location.search).get('id'));
+  if (chosen) {
+    document.title = `${chosen.title}: Scroll Minimap test case`;
+    const style = document.createElement('style');
+    style.textContent = chosen.css;
+    document.head.append(style);
+    document.body.insertAdjacentHTML('afterbegin', chosen.html);
+    chosen.run?.();
+    startMinimap({ width: innerWidth < 600 ? 70 : 120 });
+  } else {
+    document.body.innerHTML = '<p style="padding:24px">There’s no test case with that name. <a href="./#tests">See all test cases</a></p>';
+  }
+</script>
+</body>
+</html>

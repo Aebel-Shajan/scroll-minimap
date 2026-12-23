@@ -69,7 +69,7 @@
 
   <section id="limits">
     <h2>Limits</h2>
-    <p>Some things don't show up on the map:</p>
+    <p>Some things don't show up on the map. You can see most of these in the <a href="#tests">test cases</a>.</p>
     <ul>
       <li>Endless feeds have blank patches where posts haven't loaded.</li>
       <li>Embedded frames appear as grey boxes.</li>
@@ -78,7 +78,34 @@
     </ul>
     <p>Found something else? <a href="https://github.com/Aebel-Shajan/scroll-minimap/issues">Report it on GitHub</a>.</p>
   </section>
+
+  <section id="tests">
+    <h2>Test cases</h2>
+    <p>Each of these is a small page that could trip the map up. Pick one, try its map in the frame, and compare it with what should happen.</p>
+    <div class="bench">
+      <div class="cases">
+        <h3>Should work</h3>
+        <ul id="casesWork"></ul>
+        <h3>Known limits</h3>
+        <ul id="casesLimits"></ul>
+      </div>
+      <div class="viewer">
+        <div class="brief" aria-live="polite">
+          <h3 id="caseTitle"></h3>
+          <p id="caseExpect"></p>
+        </div>
+        <iframe id="caseFrame" loading="lazy"></iframe>
+        <p class="actions">
+          <a id="caseOpen">Open full size</a>
+          <button type="button" id="caseRestart">Restart</button>
+          <a id="caseReport">Report a problem with this case</a>
+        </p>
+      </div>
+    </div>
+  </section>
 </main>
+<script src="cases.js"></script>
+<script src="stand-in.js"></script>
 <script src="demo.js"></script>
 </body>
 </html>
