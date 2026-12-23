@@ -146,11 +146,21 @@
 
   // A sticky element that is currently stuck would be drawn mid-page; move it back home.
   function stickyShift(el, cs, r) {
-    if (cs.top === 'auto') return 0;
+    if (!el.parentElement) return 0;
     const top = isRoot(target) ? 0 : target.getBoundingClientRect().top + target.clientTop;
-    if (Math.abs(r.top - top - parseFloat(cs.top)) > 1.5 || !el.parentElement) return 0;
+    const stuckTop = cs.top !== 'auto' && Math.abs(r.top - top - parseFloat(cs.top)) <= 1.5;
+    const stuckBottom = !stuckTop && cs.bottom !== 'auto' &&
+      Math.abs(top + target.clientHeight - parseFloat(cs.bottom) - r.bottom) <= 1.5;
+    if (!stuckTop && !stuckBottom) return 0;
     const parent = el.parentElement, pcs = getComputedStyle(parent);
     const row = /flex|grid|table-row/.test(pcs.display) && !/column/.test(pcs.flexDirection);
+    if (stuckBottom) {
+      const next = el.nextElementSibling;
+      const flows = !row && next && !/fixed|absolute/.test(getComputedStyle(next).position) && next.getClientRects().length;
+      const home = flows ? next.getBoundingClientRect().top
+        : parent.getBoundingClientRect().bottom - parseFloat(pcs.paddingBottom || 0);
+      return Math.max(0, home - r.bottom);
+    }
     const prev = el.previousElementSibling;
     const home = !row && prev && getComputedStyle(prev).position !== 'fixed'
       ? prev.getBoundingClientRect().bottom
@@ -336,6 +346,31 @@
     return items;
   }
 
+  // The horizontal span worth showing: leaves out empty margins beside a centred column.
+  function contentSpan(items) {
+    const COLS = 40, full = target.clientWidth, col = full / COLS;
+    const ink = new Array(COLS).fill(0);      // height of content in each column of the page
+    for (const it of items) {
+      const box = it.kind === 'box' || it.kind === 'gradient';
+      if (box && (it.w > full * 0.9 || it.w < 3)) continue;   // backgrounds and divider lines
+      const { x, w, h } = it.clip ? intersect(it.clip, it) : it;
+      if (w <= 0 || h <= 0) continue;
+      const to = Math.min(COLS - 1, Math.ceil((x + w) / col) - 1);
+      for (let i = Math.max(0, Math.floor(x / col)); i <= to; i++) ink[i] += h;
+    }
+    // Ignore columns that are almost empty, so a site header doesn't bring the margins back.
+    const enough = target.scrollHeight * 0.02;
+    let from = ink.findIndex((h) => h > enough), to = ink.findLastIndex((h) => h > enough);
+    if (from < 0) return { x: 0, w: full };
+    from = Math.max(0, from - 1); to = Math.min(COLS - 1, to + 1);   // a little breathing room
+    const least = COLS * 0.3;                                        // don't zoom in absurdly far
+    if (to - from + 1 < least) {
+      from = Math.min(COLS - least, Math.max(0, Math.floor((from + to + 1 - least) / 2)));
+      to = from + least - 1;
+    }
+    return { x: from * col, w: (to - from + 1) * col };
+  }
+
   // ---------- Building ----------
 
   function scheduleBuild(delay = 350) {
@@ -358,7 +393,7 @@
     try {
       const items = await readPage(id);
       if (items && id === buildId) {
-        map = { items, tiles: new Map(), buckets: null, scale: 0, background: pageBackground() };
+        map = { items, span: contentSpan(items), tiles: new Map(), buckets: null, scale: 0, background: pageBackground() };
         requestDraw();
       }
     } finally {
@@ -412,7 +447,7 @@
     ctx.fillStyle = map.background;
     ctx.fillRect(0, 0, t.width, t.height);
     const k = map.scale * dpr;
-    ctx.setTransform(k, 0, 0, k, 0, -index * TILE * dpr);
+    ctx.setTransform(k, 0, 0, k, -map.span.x * k, -index * TILE * dpr);
     for (const it of map.buckets.get(index) || []) {
       if (it.clip) {
         ctx.save();
@@ -458,10 +493,10 @@
     const room = Math.min(innerHeight, r.top + clientHeight) - top;
     if (room < 40) { show(false); return; }
 
-    let width = Math.min(settings.width, clientWidth / 3);
-    if (settings.fit) width = Math.max(28, Math.min(width, clientWidth * room / scrollHeight));
+    let width = Math.min(settings.width, map.span.w / 3);
+    if (settings.fit) width = Math.max(28, Math.min(width, map.span.w * room / scrollHeight));
     width = Math.round(width);
-    const scale = width / clientWidth;
+    const scale = width / map.span.w;
     const mapHeight = scrollHeight * scale;
     const height = Math.round(Math.min(room, mapHeight));
     const offset = Math.max(0, mapHeight - height) * Math.min(1, Math.max(0, scrollTop / range));
