@@ -1,0 +1,35 @@
+# Scroll Minimap
+
+A Chrome extension that shows a bird's-eye minimap of the main scrollable area on any page.
+
+- Click the map to jump, drag to scrub, or scroll the wheel over it.
+- **Alt+M** shows or hides it on the current site.
+- The toolbar popup sets on/off, width, side, and whether to fit the whole page.
+
+It maps the largest scrollable area on screen, so it also works where an inner panel scrolls instead of the page. Everything is drawn locally; no page data leaves the browser.
+
+## Install
+
+1. Download the zip from the [latest release](https://github.com/Aebel-Shajan/scroll-minimap/releases/latest) and unzip it into a folder you will keep.
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Click **Load unpacked** and pick that folder.
+4. Reload any tabs that were already open.
+
+To run from source, load the `extension` folder instead. There is no build step.
+
+## Release a new version
+
+1. Bump `version` in `extension/manifest.json` and push to `main`.
+2. Either run the **Release** workflow from the Actions tab, or push a matching tag:
+
+   ```sh
+   git tag v1.0.1 && git push origin v1.0.1
+   ```
+
+The workflow zips the extension and publishes it on the Releases page. It fails if the tag and manifest version differ.
+
+## Limits
+
+- Very long pages slide past in the map, even with **Fit whole page** on.
+- Feeds that only load what is on screen leave blank areas in the map.
+- Iframes appear as grey boxes, and apps with custom scrolling (such as Google Docs) are unlikely to be detected.

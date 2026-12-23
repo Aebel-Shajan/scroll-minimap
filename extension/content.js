@@ -1,0 +1,571 @@
+(() => {
+  'use strict';
+
+  const MIN_SCROLL = 80;        // px of overflow before something counts as scrollable
+  const MIN_AREA = 0.3;         // share of the viewport a scroller must cover
+  const MAX_NODES = 40000;      // stop reading the page beyond this
+  const SLICE_MS = 8;           // work per chunk, so the page stays responsive
+  const TILE = 400;             // height of a cached minimap tile, in px
+  const MAX_TILES = 30;
+
+  let settings = { ...MINIMAP_DEFAULTS };
+  let target = null;            // the scrollable element being mapped
+  let followed = false;         // target was chosen because the user scrolled it
+  let map = null;               // { buckets, tiles, scale, background, tileSpan }
+  let geo = null;               // last computed panel geometry
+  let buildId = 0, building = false, stale = false, buildTimer = 0, lastCost = 0;
+  let frame = 0, drag = null;
+
+  // ---------- Panel ----------
+
+  const host = document.createElement('page-minimap');
+  host.setAttribute('aria-hidden', 'true');
+  const root = host.attachShadow({ mode: 'closed' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    :host { all: initial; position: fixed; z-index: 2147483647; display: none;
+            overflow: hidden; cursor: pointer; touch-action: none; user-select: none;
+            box-shadow: 0 0 0 1px rgba(128,128,128,.35), 0 2px 12px rgba(0,0,0,.18); }
+    canvas { display: block; width: 100%; height: 100%; }
+    div { position: absolute; left: 0; right: 0; top: 0; box-sizing: border-box;
+          background: rgba(38,120,255,.16); border: 1.5px solid rgba(38,120,255,.85); }
+    :host(:hover) div { background: rgba(38,120,255,.24); }
+    @media print { :host { display: none !important; } }
+  `);
+  root.adoptedStyleSheets = [sheet];
+  const canvas = document.createElement('canvas');
+  const lens = document.createElement('div');
+  root.append(canvas, lens);
+  const view = canvas.getContext('2d');
+
+  const isOn = () => settings.enabled && !settings.hiddenHosts.includes(location.hostname);
+  const show = (on) => host.style.setProperty('display', on ? 'block' : 'none', 'important');
+
+  // ---------- Finding the main scroller ----------
+
+  const isRoot = (el) => el === document.scrollingElement;
+
+  function rootCanScroll() {
+    const html = getComputedStyle(document.documentElement).overflowY;
+    const locked = (v) => v === 'hidden' || v === 'clip';
+    if (locked(html)) return false;
+    return !(html === 'visible' && document.body && locked(getComputedStyle(document.body).overflowY));
+  }
+
+  // Score = how much of the viewport it covers, weighted by how far it scrolls. 0 = not a candidate.
+  function score(el) {
+    if (!el?.isConnected) return 0;
+    const range = el.scrollHeight - el.clientHeight;
+    if (range < MIN_SCROLL) return 0;
+    const viewport = innerWidth * innerHeight;
+    let area;
+    if (isRoot(el)) {
+      if (!rootCanScroll()) return 0;
+      area = viewport;
+    } else {
+      if (el.clientHeight * el.clientWidth < viewport * MIN_AREA) return 0;
+      const cs = getComputedStyle(el);
+      if (!/auto|scroll|overlay/.test(cs.overflowY) || cs.visibility === 'hidden') return 0;
+      const r = el.getBoundingClientRect();
+      area = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) *
+             Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+      if (area < viewport * MIN_AREA) return 0;
+    }
+    return area * (0.3 + 0.7 * Math.min(1, range / el.clientHeight));
+  }
+
+  const shadowOf = (el) => {
+    try { return chrome.dom.openOrClosedShadowRoot(el); } catch { return el.shadowRoot; }
+  };
+
+  function findScroller() {
+    let best = null, bestScore = 0;
+    const consider = (el) => {
+      const s = score(el);
+      if (s > bestScore) { best = el; bestScore = s; }
+    };
+    consider(document.scrollingElement);
+    const search = (scope) => {
+      for (const el of scope.querySelectorAll('*')) {
+        if (el === host) continue;
+        if (!isRoot(el) && el.scrollHeight - el.clientHeight >= MIN_SCROLL) consider(el);
+        const shadow = shadowOf(el);
+        if (shadow) search(shadow);
+      }
+    };
+    search(document);
+    return best;
+  }
+
+  function setTarget(el) {
+    if (el === target) return;
+    // Scroll events do not leave shadow trees, so also listen on the element itself.
+    target?.removeEventListener('scroll', requestDraw);
+    target = el;
+    target?.addEventListener('scroll', requestDraw, { passive: true });
+    map = null;
+    if (!el) show(false);
+  }
+
+  // ---------- Reading the page into a display list ----------
+
+  // Where content coordinate (0,0) of the scroller currently sits in the viewport.
+  function origin() {
+    if (isRoot(target)) return { x: -scrollX, y: -scrollY };
+    const r = target.getBoundingClientRect();
+    return { x: r.left + target.clientLeft - target.scrollLeft, y: r.top + target.clientTop - target.scrollTop };
+  }
+
+  const isClear = (c) => !c || c === 'transparent' || /[,/]\s*0\)$/.test(c) && /^rgba|\//.test(c);
+
+  function pageBackground() {
+    for (let el = target; el; el = el.parentElement || el.getRootNode().host) {
+      const c = getComputedStyle(el).backgroundColor;
+      if (!isClear(c)) return c;
+    }
+    const body = document.body && getComputedStyle(document.body).backgroundColor;
+    if (!isClear(body)) return body;
+    const scheme = getComputedStyle(document.documentElement).colorScheme;
+    const dark = /dark/.test(scheme) && (!/light/.test(scheme) || matchMedia('(prefers-color-scheme: dark)').matches);
+    return dark ? '#121212' : '#fff';
+  }
+
+  // Background images the page has already loaded; these come from the browser cache.
+  const bgImages = new Map();
+  function bgImage(url) {
+    let img = bgImages.get(url);
+    if (!img) {
+      if (bgImages.size > 200) bgImages.clear();
+      img = new Image();
+      img.onload = () => scheduleBuild();
+      img.src = url;
+      bgImages.set(url, img);
+    }
+    return img.complete && img.naturalWidth ? img : null;
+  }
+
+  // A sticky element that is currently stuck would be drawn mid-page; move it back home.
+  function stickyShift(el, cs, r) {
+    if (cs.top === 'auto') return 0;
+    const top = isRoot(target) ? 0 : target.getBoundingClientRect().top + target.clientTop;
+    if (Math.abs(r.top - top - parseFloat(cs.top)) > 1.5 || !el.parentElement) return 0;
+    const parent = el.parentElement, pcs = getComputedStyle(parent);
+    const row = /flex|grid|table-row/.test(pcs.display) && !/column/.test(pcs.flexDirection);
+    const prev = el.previousElementSibling;
+    const home = !row && prev && getComputedStyle(prev).position !== 'fixed'
+      ? prev.getBoundingClientRect().bottom
+      : parent.getBoundingClientRect().top + parseFloat(pcs.paddingTop || 0);
+    return Math.min(0, home - r.top);
+  }
+
+  const intersect = (a, b) => {
+    if (!a) return b;
+    const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+    return { x, y, w: Math.min(a.x + a.w, b.x + b.w) - x, h: Math.min(a.y + a.h, b.y + b.h) - y };
+  };
+
+  // Split a text node over its line boxes. Approximate, but indistinguishable at this size.
+  function splitLines(raw, rects, preserve) {
+    if (preserve) {
+      const lines = raw.split('\n').filter((l) => l.trim());
+      if (lines.length === rects.length) return lines;
+    }
+    const text = raw.replace(/\s+/g, ' ').trim();
+    if (rects.length === 1) return [text];
+    const total = rects.reduce((sum, r) => sum + r.width, 0);
+    let from = 0, used = 0;
+    return rects.map((r, i) => {
+      used += r.width;
+      let to = Math.round(text.length * used / total);
+      if (i === rects.length - 1) to = text.length;
+      else { const space = text.lastIndexOf(' ', to + 3); if (space > from) to = space; }
+      const line = text.slice(from, to).trim();
+      from = to;
+      return line;
+    });
+  }
+
+  async function readPage(id) {
+    const items = [];
+    const range = document.createRange();
+    let o = origin(), seen = 0, sliceStart = performance.now(), cost = 0;
+
+    // `up` holds what children inherit: opacity, clip box, sticky shift and text style.
+    const push = (item, x, y, w, h, up) => {
+      if (w < 0.5 || h < 0.5) return;
+      const c = up.clip;
+      if (c && (x >= c.x + c.w || y >= c.y + c.h || x + w <= c.x || y + h <= c.y)) return;
+      const inside = !c || (x >= c.x - 1 && y >= c.y - 1 && x + w <= c.x + c.w + 1 && y + h <= c.y + c.h + 1);
+      items.push(Object.assign(item, { x, y, w, h, alpha: up.alpha, clip: inside ? null : c }));
+    };
+
+    const readText = (node, up) => {
+      if (!up.text || !node.data.trim()) return;
+      range.selectNodeContents(node);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0.5);
+      if (!rects.length) return;
+      const lines = splitLines(node.data, rects, up.text.pre);
+      rects.forEach((r, i) => {
+        if (!lines[i]) return;
+        const text = up.text.upper ? lines[i].toUpperCase() : lines[i];
+        push({ kind: 'text', text: text.slice(0, 400), font: up.text.font, color: up.text.color },
+          r.left - o.x, r.top - o.y + up.dy, r.width, r.height, up);
+      });
+    };
+
+    const readShape = (el, cs, up) => {
+      const m = el.getScreenCTM?.();
+      if (!m) return;
+      const p = new Path2D(), v = (k) => el[k].baseVal.value;
+      switch (el.localName) {
+        case 'path': p.addPath(new Path2D(el.getAttribute('d') || '')); break;
+        case 'rect': p.rect(v('x'), v('y'), v('width'), v('height')); break;
+        case 'circle': p.arc(v('cx'), v('cy'), v('r'), 0, 7); break;
+        case 'ellipse': p.ellipse(v('cx'), v('cy'), v('rx'), v('ry'), 0, 0, 7); break;
+        case 'line': p.moveTo(v('x1'), v('y1')); p.lineTo(v('x2'), v('y2')); break;
+        default: {
+          [...el.points].forEach((pt, i) => (i ? p.lineTo(pt.x, pt.y) : p.moveTo(pt.x, pt.y)));
+          if (el.localName === 'polygon') p.closePath();
+        }
+      }
+      const r = el.getBoundingClientRect(), stroke = parseFloat(cs.strokeWidth) || 1;
+      const paint = (c) => (c === 'none' || isClear(c) ? null : c.startsWith('url') ? '#888' : c);
+      push({ kind: 'shape', path: p, m: [m.a, m.b, m.c, m.d, m.e - o.x, m.f - o.y + up.dy],
+             fill: paint(cs.fill), stroke: paint(cs.stroke), line: stroke },
+        r.left - o.x, r.top - o.y + up.dy, Math.max(1, r.width), Math.max(1, r.height), up);
+    };
+
+    const readElement = (el, up, isTop) => {
+      if (el === host || /^(script|style|noscript|template|head|defs|clipPath|mask|symbol)$/.test(el.localName)) return null;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none') return null;
+      const contents = cs.display === 'contents';
+      if (!isTop && cs.position === 'fixed') return null;   // pinned to the window, not part of the page
+      const alpha = isTop ? 1 : up.alpha * parseFloat(cs.opacity);
+      if (alpha < 0.02) return null;
+
+      const r = el.getBoundingClientRect();
+      const dy = up.dy + (!isTop && cs.position === 'sticky' ? stickyShift(el, cs, r) : 0);
+      const x = r.left - o.x, y = r.top - o.y + dy;
+      const here = { alpha, dy, clip: up.clip, text: null };
+      const visible = cs.visibility === 'visible';
+      const svg = el instanceof SVGElement;
+
+      if (visible && svg && /^(path|rect|circle|ellipse|line|polyline|polygon)$/.test(el.localName)) {
+        try { readShape(el, cs, here); } catch { /* malformed shape */ }
+        return null;
+      }
+
+      if (visible && !isTop && !contents && !svg) {
+        const radius = Math.min(parseFloat(cs.borderTopLeftRadius) * (cs.borderTopLeftRadius.includes('%') ? r.width / 100 : 1) || 0,
+          r.width / 2, r.height / 2);
+        if (!isClear(cs.backgroundColor)) push({ kind: 'box', color: cs.backgroundColor, radius }, x, y, r.width, r.height, here);
+
+        const bg = cs.backgroundImage;
+        if (bg !== 'none' && r.width > 60 && r.height > 30 && !/text/.test(cs.webkitBackgroundClip)) {
+          const url = /url\("([^"]+)"\)/.exec(bg)?.[1];
+          const colors = bg.match(/(?:rgba?|oklch|oklab|lab|lch|color)\([^()]*\)/g);
+          if (bg.includes('gradient(') && colors?.length > 1) {
+            push({ kind: 'gradient', colors, across: /to right|to left|\b(90|270)deg/.test(bg), radius }, x, y, r.width, r.height, here);
+          }
+          const img = url && /cover|contain|100%/.test(cs.backgroundSize) && bgImage(url);
+          if (img) push({ kind: 'image', img, fit: cs.backgroundSize === 'contain' ? 'contain' : 'cover', radius }, x, y, r.width, r.height, here);
+        }
+
+        for (const [side, bx, by, bw, bh] of [
+          ['Top', x, y, r.width, 0], ['Bottom', x, y + r.height, r.width, 0],
+          ['Left', x, y, 0, r.height], ['Right', x + r.width, y, 0, r.height]]) {
+          const size = parseFloat(cs[`border${side}Width`]);
+          const color = cs[`border${side}Color`];
+          if (!size || isClear(color)) continue;
+          push({ kind: 'box', color, radius: 0 }, side === 'Right' ? bx - size : bx, side === 'Bottom' ? by - size : by,
+            bw || size, bh || size, here);
+        }
+
+        if (/^(img|video|canvas)$/.test(el.localName)) {
+          const ready = el.localName === 'img' ? el.complete && el.naturalWidth
+            : el.localName === 'video' ? el.readyState >= 2 : el.width && el.height;
+          push(ready ? { kind: 'image', img: el, fit: cs.objectFit, radius }
+                     : { kind: 'box', color: 'rgba(128,128,128,.25)', radius }, x, y, r.width, r.height, here);
+          return null;
+        }
+        if (/^(iframe|embed|object)$/.test(el.localName)) {
+          push({ kind: 'box', color: 'rgba(128,128,128,.25)', radius }, x, y, r.width, r.height, here);
+          return null;
+        }
+      }
+
+      if (!isTop && !contents && !svg && cs.overflow !== 'visible' && cs.display !== 'inline' && el !== document.body) {
+        here.clip = intersect(up.clip, { x, y, w: r.width, h: r.height });
+        if (here.clip.w <= 0 || here.clip.h <= 0) return null;
+      }
+      if (visible) {
+        const color = svg ? cs.fill : cs.color;
+        if (!isClear(color)) {
+          here.text = { font: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`, color,
+                        upper: cs.textTransform === 'uppercase', pre: cs.whiteSpace.startsWith('pre') || cs.whiteSpace === 'break-spaces' };
+        }
+      }
+      return here;
+    };
+
+    // Depth-first in document order, using an explicit stack so it can pause.
+    const stack = [[target, { alpha: 1, dy: 0, clip: null, text: null }]];
+    while (stack.length && seen++ < MAX_NODES) {
+      const [node, up] = stack.pop();
+      if (node.nodeType === Node.TEXT_NODE) readText(node, up);
+      else if (node.nodeType === Node.ELEMENT_NODE) {
+        const here = readElement(node, up, node === target);
+        if (here) {
+          const shadow = shadowOf(node);
+          if (shadow) observe(shadow);
+          let kids = (shadow || node).childNodes;
+          if (node.localName === 'slot' && node.assignedNodes().length) kids = node.assignedNodes();
+          for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i], here]);
+        }
+      }
+      if (seen % 50 === 0 && performance.now() - sliceStart > SLICE_MS) {
+        cost += performance.now() - sliceStart;
+        await new Promise((done) => requestIdleCallback(done, { timeout: 150 }));
+        if (id !== buildId || !target?.isConnected) return null;
+        o = origin();              // the user may have scrolled meanwhile
+        sliceStart = performance.now();
+      }
+    }
+    lastCost = cost + performance.now() - sliceStart;
+    return items;
+  }
+
+  // ---------- Building ----------
+
+  function scheduleBuild(delay = 350) {
+    if (!isOn() || document.hidden) { stale = true; return; }
+    if (building) { stale = true; return; }
+    if (buildTimer) return;
+    // Back off on heavy or constantly changing pages: reading takes at most ~5% of the time.
+    buildTimer = setTimeout(build, Math.max(delay, delay && lastCost * 20));
+  }
+
+  async function build() {
+    buildTimer = 0;
+    if (!isOn()) return;
+    if (!host.isConnected) document.documentElement.append(host);
+    if (!(followed && score(target))) { followed = false; setTarget(findScroller()); }
+    if (!target) return;
+
+    building = true; stale = false;
+    const id = ++buildId;
+    try {
+      const items = await readPage(id);
+      if (items && id === buildId) {
+        map = { items, tiles: new Map(), buckets: null, scale: 0, background: pageBackground() };
+        requestDraw();
+      }
+    } finally {
+      building = false;
+      if (stale) scheduleBuild();
+    }
+  }
+
+  // ---------- Drawing ----------
+
+  function drawItem(ctx, it) {
+    ctx.globalAlpha = it.alpha;
+    const box = () => { ctx.beginPath(); it.radius > 2 ? ctx.roundRect(it.x, it.y, it.w, it.h, it.radius) : ctx.rect(it.x, it.y, it.w, it.h); };
+    switch (it.kind) {
+      case 'box': ctx.fillStyle = it.color; box(); ctx.fill(); break;
+      case 'gradient': {
+        const g = ctx.createLinearGradient(it.x, it.y, it.across ? it.x + it.w : it.x, it.across ? it.y : it.y + it.h);
+        it.colors.forEach((c, i) => g.addColorStop(i / (it.colors.length - 1), c));
+        ctx.fillStyle = g; box(); ctx.fill(); break;
+      }
+      case 'text':
+        ctx.fillStyle = it.color; ctx.font = it.font; ctx.textBaseline = 'middle';
+        ctx.fillText(it.text, it.x, it.y + it.h / 2, it.w); break;
+      case 'shape':
+        ctx.save(); ctx.transform(...it.m);
+        if (it.fill) { ctx.fillStyle = it.fill; ctx.fill(it.path); }
+        if (it.stroke) { ctx.strokeStyle = it.stroke; ctx.lineWidth = it.line; ctx.stroke(it.path); }
+        ctx.restore(); break;
+      case 'image': {
+        const iw = it.img.naturalWidth || it.img.videoWidth || it.img.width;
+        const ih = it.img.naturalHeight || it.img.videoHeight || it.img.height;
+        let { x, y, w, h } = it;
+        ctx.save();
+        if (it.fit === 'cover' || it.fit === 'contain' || it.radius > 2) { box(); ctx.clip(); }
+        if (it.fit === 'cover' || it.fit === 'contain') {
+          const k = Math[it.fit === 'cover' ? 'max' : 'min'](w / iw, h / ih);
+          x += (w - iw * k) / 2; y += (h - ih * k) / 2; w = iw * k; h = ih * k;
+        }
+        try { ctx.drawImage(it.img, x, y, w, h); } catch { /* broken or emptied image */ }
+        ctx.restore();
+      }
+    }
+  }
+
+  function tile(index, width, dpr) {
+    let t = map.tiles.get(index);
+    if (t) return t;
+    if (map.tiles.size >= MAX_TILES) map.tiles.delete(map.tiles.keys().next().value);
+    t = new OffscreenCanvas(Math.max(1, Math.round(width * dpr)), Math.round(TILE * dpr));
+    const ctx = t.getContext('2d');
+    ctx.fillStyle = map.background;
+    ctx.fillRect(0, 0, t.width, t.height);
+    const k = map.scale * dpr;
+    ctx.setTransform(k, 0, 0, k, 0, -index * TILE * dpr);
+    for (const it of map.buckets.get(index) || []) {
+      if (it.clip) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(it.clip.x, it.clip.y, it.clip.w, it.clip.h); ctx.clip();
+        drawItem(ctx, it);
+        ctx.restore();
+      } else drawItem(ctx, it);
+    }
+    map.tiles.set(index, t);
+    return t;
+  }
+
+  function useScale(scale, dpr, height) {
+    if (map.scale === scale && map.dpr === dpr) return;
+    Object.assign(map, { scale, dpr, buckets: new Map() });
+    map.tiles.clear();
+    const last = Math.floor(height * scale / TILE);
+    for (const it of map.items) {
+      const from = Math.max(0, Math.floor(it.y * scale / TILE));
+      const to = Math.min(last, Math.floor((it.y + it.h) * scale / TILE));
+      for (let i = from; i <= to; i++) {
+        if (!map.buckets.has(i)) map.buckets.set(i, []);
+        map.buckets.get(i).push(it);
+      }
+    }
+  }
+
+  function requestDraw() {
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
+  }
+
+  function draw() {
+    if (!isOn() || !target || !map) { show(false); return; }
+    const { scrollHeight, clientHeight, clientWidth, scrollTop } = target;
+    const range = scrollHeight - clientHeight;
+    if (!target.isConnected || range < MIN_SCROLL || !clientWidth) { show(false); scheduleBuild(); return; }
+
+    // The visible box of the scroller, excluding its scrollbar.
+    const r = isRoot(target) ? { left: 0, top: 0 } : target.getBoundingClientRect();
+    const left = r.left + (isRoot(target) ? 0 : target.clientLeft);
+    const top = Math.max(0, r.top + (isRoot(target) ? 0 : target.clientTop));
+    const right = Math.min(left + clientWidth, document.documentElement.clientWidth || innerWidth);
+    const room = Math.min(innerHeight, r.top + clientHeight) - top;
+    if (room < 40) { show(false); return; }
+
+    let width = Math.min(settings.width, clientWidth / 3);
+    if (settings.fit) width = Math.max(28, Math.min(width, clientWidth * room / scrollHeight));
+    width = Math.round(width);
+    const scale = width / clientWidth;
+    const mapHeight = scrollHeight * scale;
+    const height = Math.round(Math.min(room, mapHeight));
+    const offset = Math.max(0, mapHeight - height) * Math.min(1, Math.max(0, scrollTop / range));
+    const lensHeight = Math.max(6, clientHeight * scale);
+    geo = { scale, height, offset, range, lensHeight, lensTop: scrollTop * scale - offset, clientHeight };
+
+    const set = (k, v) => host.style.setProperty(k, `${v}px`, 'important');
+    set('left', settings.side === 'left' ? Math.max(0, left) : right - width);
+    set('top', top); set('width', width); set('height', height);
+    show(true);
+    lens.style.height = `${lensHeight}px`;
+    lens.style.transform = `translateY(${geo.lensTop}px)`;
+
+    const dpr = devicePixelRatio || 1;
+    useScale(scale, dpr, scrollHeight);
+    const pw = Math.round(width * dpr), ph = Math.round(height * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    view.fillStyle = map.background;
+    view.fillRect(0, 0, pw, ph);
+    for (let i = Math.floor(offset / TILE); i * TILE < offset + height; i++) {
+      view.drawImage(tile(i, width, dpr), 0, Math.round((i * TILE - offset) * dpr));
+    }
+  }
+
+  // ---------- Navigation ----------
+
+  const scrollToY = (y) => target.scrollTo({ top: y, left: target.scrollLeft, behavior: 'instant' });
+
+  host.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !geo || !target) return;
+    e.preventDefault(); e.stopPropagation();
+    const y = e.clientY - host.getBoundingClientRect().top;
+    if (y < geo.lensTop || y > geo.lensTop + geo.lensHeight) {
+      scrollToY((y + geo.offset) / geo.scale - geo.clientHeight / 2);   // jump, centred on the click
+    }
+    drag = { y: e.clientY, from: target.scrollTop };
+    host.setPointerCapture(e.pointerId);
+  });
+  host.addEventListener('pointermove', (e) => {
+    if (!drag || !target) return;
+    const travel = Math.max(1, geo.height - geo.lensHeight);
+    scrollToY(drag.from + (e.clientY - drag.y) * geo.range / travel);
+  });
+  for (const type of ['pointerup', 'pointercancel']) host.addEventListener(type, () => { drag = null; });
+  for (const type of ['click', 'mousedown', 'mouseup']) host.addEventListener(type, (e) => e.stopPropagation());
+  host.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || !target) return;
+    e.preventDefault(); e.stopPropagation();
+    const unit = [1, 40, target.clientHeight][e.deltaMode];
+    scrollToY(target.scrollTop + e.deltaY * unit);
+  }, { passive: false });
+
+  // ---------- Keeping up with the page ----------
+
+  const observer = new MutationObserver((records) => {
+    if (records.some((m) => m.target !== host &&
+        ![...m.addedNodes, ...m.removedNodes].includes(host))) scheduleBuild();
+  });
+  const observed = new WeakSet();
+  function observe(node) {
+    if (observed.has(node)) return;
+    observed.add(node);
+    observer.observe(node, { subtree: true, childList: true, characterData: true,
+      attributes: true, attributeFilter: ['class', 'style', 'src', 'hidden', 'open'] });
+  }
+
+  function onScroll(e) {
+    const el = e.target === document ? document.scrollingElement : e.target;
+    if (el !== target && el instanceof Element && isOn() && score(el)) {
+      followed = true;          // the user is scrolling a different large area: map that one
+      setTarget(el);
+      buildId++;                // abandon any read of the old one
+      scheduleBuild(0);
+    } else if (el === target || el?.contains?.(target)) requestDraw();
+  }
+
+  function applySettings() {
+    if (isOn()) { requestDraw(); scheduleBuild(0); } else show(false);
+  }
+
+  function toggleSite() {
+    const h = location.hostname;
+    const hidden = settings.hiddenHosts.includes(h);
+    const hiddenHosts = hidden ? settings.hiddenHosts.filter((x) => x !== h) : [...settings.hiddenHosts, h];
+    chrome.storage.sync.set({ hiddenHosts });
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg.type === 'toggle-site') toggleSite();
+    if (msg.type === 'info') reply({ host: location.hostname, scrollable: !!(target || findScroller()) });
+  });
+  chrome.storage.onChanged.addListener((changes) => {
+    for (const [k, v] of Object.entries(changes)) settings[k] = v.newValue ?? MINIMAP_DEFAULTS[k];
+    applySettings();
+  });
+
+  chrome.storage.sync.get(MINIMAP_DEFAULTS).then((stored) => {
+    settings = stored;
+    observe(document.documentElement);
+    addEventListener('scroll', onScroll, { capture: true, passive: true });
+    addEventListener('resize', () => { requestDraw(); scheduleBuild(); });
+    addEventListener('load', () => scheduleBuild(), true);   // capture: also catches images
+    document.addEventListener('transitionend', () => scheduleBuild(), true);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && stale) scheduleBuild(); });
+    applySettings();
+  });
+})();

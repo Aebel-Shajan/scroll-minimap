@@ -1,0 +1,48 @@
+name: Release
+
+# Publishes a Chrome-ready zip to the Releases page, either when a v* tag is
+# pushed or when run by hand from the Actions tab. The version always comes
+# from extension/manifest.json.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version
+        run: |
+          version=$(jq -er .version extension/manifest.json)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest version $version"
+            exit 1
+          fi
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          echo "ZIP=scroll-minimap-v$version.zip" >> "$GITHUB_ENV"
+
+      - name: Check scripts parse
+        run: for f in extension/*.js; do node --check "$f"; done
+
+      - name: Build zip
+        # manifest.json sits at the top level, as the Chrome Web Store requires.
+        run: cd extension && zip -r "../$ZIP" . -x '.*' '*/.*'
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          ## Install
+          1. Download \`$ZIP\` below and unzip it into a folder you will keep.
+          2. Open \`chrome://extensions\` and turn on **Developer mode**.
+          3. Click **Load unpacked** and pick that folder.
+          4. Reload any tabs that were already open.
+          EOF
+          gh release create "$TAG" "$ZIP" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --generate-notes

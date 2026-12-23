@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body { width: 230px; margin: 0; padding: 14px; font: 13px system-ui, sans-serif; }
+  h1 { font-size: 14px; margin: 0 0 10px; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; }
+  label span { overflow: hidden; text-overflow: ellipsis; }
+  input[type=range] { width: 110px; }
+  p { margin: 8px 0 0; opacity: .7; font-size: 12px; }
+</style>
+<h1>Scroll Minimap</h1>
+<label><span>Enabled everywhere</span><input type="checkbox" id="enabled"></label>
+<label><span id="siteLabel">Show on this site</span><input type="checkbox" id="site"></label>
+<label><span>Fit whole page</span><input type="checkbox" id="fit"></label>
+<label><span>Width</span><input type="range" id="width" min="60" max="260" step="10"></label>
+<label><span>Side</span><select id="side"><option value="right">Right</option><option value="left">Left</option></select></label>
+<p id="note">Alt+M shows or hides it on this site.</p>
+<script src="settings.js"></script>
+<script src="popup.js"></script>
+</html>
