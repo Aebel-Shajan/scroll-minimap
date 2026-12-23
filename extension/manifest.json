@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Scroll Minimap",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "A bird's-eye minimap of the main scrollable area on any page. Click or drag to navigate.",
   "permissions": ["storage"],
   "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },

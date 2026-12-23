@@ -212,13 +212,23 @@
     const readText = (node, up) => {
       if (!up.text || !node.data.trim()) return;
       range.selectNodeContents(node);
-      const rects = [...range.getClientRects()].filter((r) => r.width > 0.5);
+      // One box per line: mixed-direction text reports several boxes on the same line.
+      const rects = [];
+      for (const r of range.getClientRects()) {
+        if (r.width <= 0.5) continue;
+        const last = rects.at(-1);
+        if (last && Math.abs(r.top - last.top) < 1 && Math.abs(r.height - last.height) < 1) {
+          const right = Math.max(last.left + last.width, r.right);
+          last.left = Math.min(last.left, r.left);
+          last.width = right - last.left;
+        } else rects.push({ left: r.left, top: r.top, width: r.width, height: r.height });
+      }
       if (!rects.length) return;
       const lines = splitLines(node.data, rects, up.text.pre);
       rects.forEach((r, i) => {
         if (!lines[i]) return;
         const text = up.text.upper ? lines[i].toUpperCase() : lines[i];
-        push({ kind: 'text', text: text.slice(0, 400), font: up.text.font, color: up.text.color },
+        push({ kind: 'text', text: text.slice(0, 400), font: up.text.font, color: up.text.color, dir: up.text.dir },
           r.left - o.x, r.top - o.y + up.dy, r.width, r.height, up);
       });
     };
@@ -269,7 +279,7 @@
       if (visible && !isTop && !contents && !svg) {
         const radius = Math.min(parseFloat(cs.borderTopLeftRadius) * (cs.borderTopLeftRadius.includes('%') ? r.width / 100 : 1) || 0,
           r.width / 2, r.height / 2);
-        if (!isClear(cs.backgroundColor)) push({ kind: 'box', color: cs.backgroundColor, radius }, x, y, r.width, r.height, here);
+        if (!isClear(cs.backgroundColor)) push({ kind: 'box', color: cs.backgroundColor, radius, field: /^(textarea|input|select)$/.test(el.localName) }, x, y, r.width, r.height, here);
 
         const bg = cs.backgroundImage;
         if (bg !== 'none' && r.width > 60 && r.height > 30 && !/text/.test(cs.webkitBackgroundClip)) {
@@ -312,7 +322,7 @@
       if (visible) {
         const color = svg ? cs.fill : cs.color;
         if (!isClear(color)) {
-          here.text = { font: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`, color,
+          here.text = { font: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`, color, dir: cs.direction,
                         upper: cs.textTransform === 'uppercase', pre: cs.whiteSpace.startsWith('pre') || cs.whiteSpace === 'break-spaces' };
         }
       }
@@ -352,7 +362,7 @@
     const ink = new Array(COLS).fill(0);      // height of content in each column of the page
     for (const it of items) {
       const box = it.kind === 'box' || it.kind === 'gradient';
-      if (box && (it.w > full * 0.9 || it.w < 3)) continue;   // backgrounds and divider lines
+      if (box && !it.field && (it.w > full * 0.9 || it.w < 3)) continue;   // backgrounds and divider lines
       const { x, w, h } = it.clip ? intersect(it.clip, it) : it;
       if (w <= 0 || h <= 0) continue;
       const to = Math.min(COLS - 1, Math.ceil((x + w) / col) - 1);
@@ -416,6 +426,7 @@
       }
       case 'text':
         ctx.fillStyle = it.color; ctx.font = it.font; ctx.textBaseline = 'middle';
+        ctx.direction = it.dir; ctx.textAlign = 'left';
         ctx.fillText(it.text, it.x, it.y + it.h / 2, it.w); break;
       case 'shape':
         ctx.save(); ctx.transform(...it.m);
