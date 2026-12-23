@@ -7,6 +7,9 @@
   const SLICE_MS = 8;           // work per chunk, so the page stays responsive
   const TILE = 400;             // height of a cached minimap tile, in px
   const MAX_TILES = 30;
+  const TAB = 14;               // width of the pop in/out button, in px
+  const TAB_HEIGHT = 48;
+  const TAB_TOP = 64;           // below most site headers
 
   let settings = { ...MINIMAP_DEFAULTS };
   let target = null;            // the scrollable element being mapped
@@ -15,27 +18,56 @@
   let geo = null;               // last computed panel geometry
   let buildId = 0, building = false, stale = false, buildTimer = 0, lastCost = 0;
   let frame = 0, drag = null;
+  let opening = false;          // popped out, but the map is not drawn yet
 
   // ---------- Panel ----------
 
   const host = document.createElement('page-minimap');
-  host.setAttribute('aria-hidden', 'true');
   const root = host.attachShadow({ mode: 'closed' });
   const sheet = new CSSStyleSheet();
+  // The host is a clipped window; the slider inside it moves out of view when tucked away.
   sheet.replaceSync(`
     :host { all: initial; position: fixed; z-index: 2147483647; display: none;
-            overflow: hidden; cursor: pointer; touch-action: none; user-select: none;
-            box-shadow: 0 0 0 1px rgba(128,128,128,.35), 0 2px 12px rgba(0,0,0,.18); }
+            overflow: hidden; pointer-events: none; user-select: none; }
+    .slider { position: absolute; inset: 0; transition: transform .18s ease-out; }
+    .panel { position: absolute; inset: 0 0 0 ${TAB}px; overflow: hidden; pointer-events: auto;
+             cursor: pointer; touch-action: none; box-shadow: inset 0 0 0 1px rgba(128,128,128,.35);
+             transition: visibility .18s; }
     canvas { display: block; width: 100%; height: 100%; }
-    div { position: absolute; left: 0; right: 0; top: 0; box-sizing: border-box;
-          background: rgba(38,120,255,.16); border: 1.5px solid rgba(38,120,255,.85); }
-    :host(:hover) div { background: rgba(38,120,255,.24); }
+    .lens { position: absolute; left: 0; right: 0; top: 0; box-sizing: border-box;
+            background: rgba(38,120,255,.16); border: 1.5px solid rgba(38,120,255,.85); }
+    .panel:hover .lens { background: rgba(38,120,255,.24); }
+    button { all: unset; position: absolute; left: 0; width: ${TAB}px; height: ${TAB_HEIGHT}px;
+             pointer-events: auto; cursor: pointer; display: grid; place-items: center;
+             background: #3a404b; border-radius: 5px 0 0 5px; opacity: .6; }
+    button:hover, button:focus-visible { opacity: 1; }
+    button:focus-visible { background: #2678ff; }
+    button::before { content: ''; width: 5px; height: 5px; border: solid #fff; border-width: 2px 2px 0 0;
+                     transform: translateX(-1px) rotate(45deg); }
+    .left .panel { inset: 0 ${TAB}px 0 0; }
+    .left button { left: auto; right: 0; border-radius: 0 5px 5px 0; }
+    .left button::before, .tucked button::before { transform: translateX(1px) rotate(-135deg); }
+    .left.tucked button::before { transform: translateX(-1px) rotate(45deg); }
+    .tucked { transform: translateX(calc(100% - ${TAB}px)); }
+    .left.tucked { transform: translateX(calc(${TAB}px - 100%)); }
+    .tucked .panel { visibility: hidden; }
+    @media (prefers-reduced-motion: reduce) { .slider, .panel { transition: none; } }
     @media print { :host { display: none !important; } }
   `);
   root.adoptedStyleSheets = [sheet];
+  const slider = document.createElement('div');
+  slider.className = 'slider';
+  const panel = document.createElement('div');
+  panel.className = 'panel';
+  panel.setAttribute('aria-hidden', 'true');
   const canvas = document.createElement('canvas');
   const lens = document.createElement('div');
-  root.append(canvas, lens);
+  lens.className = 'lens';
+  const tab = document.createElement('button');
+  tab.type = 'button';
+  panel.append(canvas, lens);
+  slider.append(panel, tab);
+  root.append(slider);
   const view = canvas.getContext('2d');
 
   const isOn = () => settings.enabled && !settings.hiddenHosts.includes(location.hostname);
@@ -397,6 +429,7 @@
     if (!host.isConnected) document.documentElement.append(host);
     if (!(followed && score(target))) { followed = false; setTarget(findScroller()); }
     if (!target) return;
+    if (settings.collapsed) { requestDraw(); return; }   // tucked away: only the button is needed
 
     building = true; stale = false;
     const id = ++buildId;
@@ -491,7 +524,9 @@
   }
 
   function draw() {
-    if (!isOn() || !target || !map) { show(false); return; }
+    if (!isOn() || !target) { show(false); return; }
+    const tucked = settings.collapsed;
+    if (!map && !tucked) { if (!opening) show(false); return; }
     const { scrollHeight, clientHeight, clientWidth, scrollTop } = target;
     const range = scrollHeight - clientHeight;
     if (!target.isConnected || range < MIN_SCROLL || !clientWidth) { show(false); scheduleBuild(); return; }
@@ -504,10 +539,11 @@
     const room = Math.min(innerHeight, r.top + clientHeight) - top;
     if (room < 40) { show(false); return; }
 
-    let width = Math.min(settings.width, map.span.w / 3);
-    if (settings.fit) width = Math.max(28, Math.min(width, map.span.w * room / scrollHeight));
+    const span = map?.span || { x: 0, w: clientWidth };
+    let width = Math.min(settings.width, span.w / 3);
+    if (settings.fit) width = Math.max(28, Math.min(width, span.w * room / scrollHeight));
     width = Math.round(width);
-    const scale = width / map.span.w;
+    const scale = width / span.w;
     const mapHeight = scrollHeight * scale;
     const height = Math.round(Math.min(room, mapHeight));
     const offset = Math.max(0, mapHeight - height) * Math.min(1, Math.max(0, scrollTop / range));
@@ -515,9 +551,19 @@
     geo = { scale, height, offset, range, lensHeight, lensTop: scrollTop * scale - offset, clientHeight };
 
     const set = (k, v) => host.style.setProperty(k, `${v}px`, 'important');
-    set('left', settings.side === 'left' ? Math.max(0, left) : right - width);
-    set('top', top); set('width', width); set('height', height);
+    set('left', settings.side === 'left' ? Math.max(0, left) : right - width - TAB);
+    set('top', top); set('width', width + TAB);
+    set('height', Math.min(room, Math.max(height, TAB_TOP + TAB_HEIGHT)));
+    panel.style.bottom = 'auto';
+    panel.style.height = `${height}px`;
+    tab.style.top = `${Math.max(0, Math.min(TAB_TOP, room - TAB_HEIGHT))}px`;
+    tab.title = tucked ? 'Show minimap' : 'Tuck minimap away';
+    tab.setAttribute('aria-label', tab.title);
+    slider.classList.toggle('left', settings.side === 'left');
+    slider.classList.toggle('tucked', tucked);
     show(true);
+    opening = false;
+    if (tucked) return;
     lens.style.height = `${lensHeight}px`;
     lens.style.transform = `translateY(${geo.lensTop}px)`;
 
@@ -536,24 +582,33 @@
 
   const scrollToY = (y) => target.scrollTo({ top: y, left: target.scrollLeft, behavior: 'instant' });
 
-  host.addEventListener('pointerdown', (e) => {
+  tab.addEventListener('click', () => {
+    settings.collapsed = !settings.collapsed;
+    opening = !settings.collapsed;
+    applySettings();
+    // Fails only if the extension was updated since this page loaded; the button still works.
+    try { chrome.storage.sync.set({ collapsed: settings.collapsed }).catch(() => {}); } catch { /* same */ }
+  });
+  tab.addEventListener('mousedown', (e) => e.preventDefault());   // leave focus where it was on the page
+
+  panel.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !geo || !target) return;
-    e.preventDefault(); e.stopPropagation();
-    const y = e.clientY - host.getBoundingClientRect().top;
+    e.preventDefault();
+    const y = e.clientY - panel.getBoundingClientRect().top;
     if (y < geo.lensTop || y > geo.lensTop + geo.lensHeight) {
       scrollToY((y + geo.offset) / geo.scale - geo.clientHeight / 2);   // jump, centred on the click
     }
     drag = { y: e.clientY, from: target.scrollTop };
-    host.setPointerCapture(e.pointerId);
+    panel.setPointerCapture(e.pointerId);
   });
-  host.addEventListener('pointermove', (e) => {
+  panel.addEventListener('pointermove', (e) => {
     if (!drag || !target) return;
     const travel = Math.max(1, geo.height - geo.lensHeight);
     scrollToY(drag.from + (e.clientY - drag.y) * geo.range / travel);
   });
-  for (const type of ['pointerup', 'pointercancel']) host.addEventListener(type, () => { drag = null; });
-  for (const type of ['click', 'mousedown', 'mouseup']) host.addEventListener(type, (e) => e.stopPropagation());
-  host.addEventListener('wheel', (e) => {
+  for (const type of ['pointerup', 'pointercancel']) panel.addEventListener(type, () => { drag = null; });
+  for (const type of ['click', 'pointerdown', 'mousedown', 'mouseup']) host.addEventListener(type, (e) => e.stopPropagation());
+  panel.addEventListener('wheel', (e) => {
     if (e.ctrlKey || !target) return;
     e.preventDefault(); e.stopPropagation();
     const unit = [1, 40, target.clientHeight][e.deltaMode];

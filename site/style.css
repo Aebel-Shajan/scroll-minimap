@@ -8,7 +8,7 @@
   --gorse: #f6d33c;
   --map: 160px;         /* minimap width, kept in step by demo.js */
   --edge: clamp(20px, 6vw, 96px);
-  --gutter: calc(min(var(--map), 33.4vw) + clamp(16px, 4vw, 56px));
+  --gutter: calc(min(var(--map), 33.4vw) + clamp(26px, 4vw, 56px));
 }
 * { box-sizing: border-box; }
 html { background: var(--down); color: var(--chalk); -webkit-text-size-adjust: 100%; }

@@ -4,5 +4,6 @@ const MINIMAP_DEFAULTS = {
   hiddenHosts: [],   // sites where the minimap is switched off
   width: 120,        // px
   side: 'right',     // 'right' | 'left'
+  collapsed: false,  // tucked away at the edge, with only its button showing
   fit: false,        // true: squeeze the whole page into view; false: slide, like VS Code
 };
