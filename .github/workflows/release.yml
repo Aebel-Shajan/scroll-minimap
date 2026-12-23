@@ -25,14 +25,15 @@ jobs:
             exit 1
           fi
           echo "TAG=v$version" >> "$GITHUB_ENV"
-          echo "ZIP=scroll-minimap-v$version.zip" >> "$GITHUB_ENV"
+          echo "ARCHIVE=scroll-minimap-v$version.zip" >> "$GITHUB_ENV"
 
       - name: Check scripts parse
         run: for f in extension/*.js; do node --check "$f"; done
 
       - name: Build zip
+        # Do not call the variable ZIP: zip reads that as its own options.
         # manifest.json sits at the top level, as the Chrome Web Store requires.
-        run: cd extension && zip -r "../$ZIP" . -x '.*' '*/.*'
+        run: cd extension && zip -r "../$ARCHIVE" . -x '.*' '*/.*'
 
       - name: Publish release
         env:
@@ -40,9 +41,9 @@ jobs:
         run: |
           cat > notes.md <<EOF
           ## Install
-          1. Download \`$ZIP\` below and unzip it into a folder you will keep.
+          1. Download \`$ARCHIVE\` below and unzip it into a folder you will keep.
           2. Open \`chrome://extensions\` and turn on **Developer mode**.
           3. Click **Load unpacked** and pick that folder.
           4. Reload any tabs that were already open.
           EOF
-          gh release create "$TAG" "$ZIP" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --generate-notes
+          gh release create "$TAG" "$ARCHIVE" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --generate-notes
