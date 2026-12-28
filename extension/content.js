@@ -7,6 +7,9 @@
   const SLICE_MS = 8;           // work per chunk, so the page stays responsive
   const TILE = 400;             // height of a cached minimap tile, in px
   const MAX_TILES = 30;
+  // Your own messages in Claude, ChatGPT and Gemini. Other chats are recognised by their layout.
+  const USER_MESSAGE = '[data-testid="user-message"], [data-message-author-role="user"], user-query';
+  const BLANK = 120;            // a stretch this tall with nothing in it may have been unloaded, in px
   const LABEL = 13;             // height of a heading label on the map, in px
   const LABEL_GAP = 24;         // least distance between labels, so they never bury the map
   const TAB = 14;               // width of the pop in/out button, in px
@@ -212,18 +215,22 @@
       Math.abs(top + target.clientHeight - parseFloat(cs.bottom) - r.bottom) <= 1.5;
     if (!stuckTop && !stuckBottom) return 0;
     const parent = el.parentElement, pcs = getComputedStyle(parent);
+    // When the parent is the scroller itself, use the full height of its content, not its visible box.
+    const box = parent.getBoundingClientRect();
+    const start = parent === target ? origin().y : box.top;
+    const end = parent === target ? origin().y + target.scrollHeight : box.bottom;
     const row = /flex|grid|table-row/.test(pcs.display) && !/column/.test(pcs.flexDirection);
     if (stuckBottom) {
       const next = el.nextElementSibling;
       const flows = !row && next && !/fixed|absolute/.test(getComputedStyle(next).position) && next.getClientRects().length;
       const home = flows ? next.getBoundingClientRect().top
-        : parent.getBoundingClientRect().bottom - parseFloat(pcs.paddingBottom || 0);
+        : end - parseFloat(pcs.paddingBottom || 0);
       return Math.max(0, home - r.bottom);
     }
     const prev = el.previousElementSibling;
     const home = !row && prev && getComputedStyle(prev).position !== 'fixed'
       ? prev.getBoundingClientRect().bottom
-      : parent.getBoundingClientRect().top + parseFloat(pcs.paddingTop || 0);
+      : start + parseFloat(pcs.paddingTop || 0);
     return Math.min(0, home - r.top);
   }
 
@@ -273,14 +280,16 @@
       const big = tidy(bigText).filter((m) => m.size >= body * 1.3 && m.text.length >= 3);
       if (big.length > found.length) found = big;
     }
-    return found.sort((a, b) => a.rank - b.rank || b.size - a.size || a.y - b.y);   // most important first
+    return found.sort(byImportance);
   }
+  const byImportance = (a, b) => a.rank - b.rank || b.size - a.size || a.y - b.y;
 
   async function readPage(id) {
     const items = [];
     const headings = [], rules = [], bigText = [];
     const letters = new Map();                 // font size -> characters, to find the body text size
     const range = document.createRange();
+    let current = null;                        // the node being read
     let o = origin(), seen = 0, sliceStart = performance.now(), cost = 0;
 
     // `up` holds what children inherit: opacity, clip box, sticky shift and text style.
@@ -289,7 +298,7 @@
       const c = up.clip;
       if (c && (x >= c.x + c.w || y >= c.y + c.h || x + w <= c.x || y + h <= c.y)) return;
       const inside = !c || (x >= c.x - 1 && y >= c.y - 1 && x + w <= c.x + c.w + 1 && y + h <= c.y + c.h + 1);
-      items.push(Object.assign(item, { x, y, w, h, alpha: up.alpha, clip: inside ? null : c }));
+      items.push(Object.assign(item, { x, y, w, h, src: current, control: up.control, msg: up.msg, alpha: up.alpha, clip: inside ? null : c }));
     };
 
     const readText = (node, up) => {
@@ -311,13 +320,13 @@
       letters.set(size, (letters.get(size) || 0) + chars);
       if (chars <= 120 && size >= 17) {
         const r = rects[0];
-        bigText.push({ text: node.data, rank: 3, size, x: r.left - o.x, y: r.top - o.y + up.dy, w: r.width, h: r.height, clip: up.clip, rtl: up.text.dir === 'rtl' });
+        bigText.push({ src: node, text: node.data, rank: 3, size, x: r.left - o.x, y: r.top - o.y + up.dy, w: r.width, h: r.height, clip: up.clip, rtl: up.text.dir === 'rtl' });
       }
       const lines = splitLines(node.data, rects, up.text.pre);
       rects.forEach((r, i) => {
         if (!lines[i]) return;
         const text = up.text.upper ? lines[i].toUpperCase() : lines[i];
-        push({ kind: 'text', text: text.slice(0, 400), font: up.text.font, color: up.text.color, dir: up.text.dir },
+        push({ kind: 'text', full: node.data, text: text.slice(0, 400), font: up.text.font, color: up.text.color, dir: up.text.dir },
           r.left - o.x, r.top - o.y + up.dy, r.width, r.height, up);
       });
     };
@@ -356,14 +365,18 @@
       const r = el.getBoundingClientRect();
       const dy = up.dy + (!isTop && cs.position === 'sticky' ? stickyShift(el, cs, r) : 0);
       const x = r.left - o.x, y = r.top - o.y + dy;
-      const here = { alpha, dy, clip: up.clip, text: null };
+      const here = { alpha, dy, clip: up.clip, text: null,
+        // Buttons, input boxes and pinned bars are not part of a chat message.
+        control: up.control || (!isTop && cs.position === 'sticky') ||
+          el.matches('button, summary, form, textarea, [role=button], [contenteditable=true]'),
+        msg: up.msg || (el.matches(USER_MESSAGE) ? el : null) };
       const visible = cs.visibility === 'visible';
       const svg = el instanceof SVGElement;
       if (visible && !isTop && !contents) {
         const role = el.getAttribute('role');
         const level = /^h[1-6]$/.test(el.localName) ? Number(el.localName[1])
           : role === 'heading' ? Number(el.getAttribute('aria-level')) || 2 : 0;
-        const mark = { x, y, w: r.width, h: r.height, clip: up.clip, rtl: cs.direction === 'rtl' };
+        const mark = { src: el, x, y, w: r.width, h: r.height, clip: up.clip, rtl: cs.direction === 'rtl' };
         if (level) headings.push({ ...mark, text: el.textContent, rank: level, size: parseFloat(cs.fontSize) });
         else if ((el.localName === 'hr' || role === 'separator') && r.width > r.height * 4) rules.push(mark);
       }
@@ -430,6 +443,7 @@
     const stack = [[target, { alpha: 1, dy: 0, clip: null, text: null }]];
     while (stack.length && seen++ < MAX_NODES) {
       const [node, up] = stack.pop();
+      current = node;
       if (node.nodeType === Node.TEXT_NODE) readText(node, up);
       else if (node.nodeType === Node.ELEMENT_NODE) {
         const here = readElement(node, up, node === target);
@@ -478,6 +492,139 @@
     return { x: from * col, w: (to - from + 1) * col };
   }
 
+  // ---------- Remembering unloaded content ----------
+
+  // Long chats and feeds remove whatever is far from view and leave a blank space of the same
+  // height. Fill such blanks with what was last seen there.
+  let page = '', moved = 0, before = new WeakSet();     // for telling apart pages of a single-page app
+
+  function keepUnloaded(read, old) {
+    const size = { height: target.scrollHeight, width: target.clientWidth };
+    const url = location.pathname + location.search;
+    if (url !== page) {
+      // The old page's content can linger for a moment after the address changes. Don't keep it.
+      page = url; moved = performance.now();
+      before = new WeakSet(old ? old.items.map((it) => it.src) : []);
+      return { ...read, size };
+    }
+    if (!old || Math.abs(old.size.width - size.width) > 1) return { ...read, size };   // text has rewrapped
+
+    // Stretches that have content now, plus the visible part, where blank really means blank.
+    const top = target.scrollTop, bottom = top + target.clientHeight;
+    const spans = read.items.filter((it) => it.kind === 'text' || it.kind === 'image' || it.kind === 'shape' || it.field)
+      .map((it) => [it.y, it.y + it.h]);
+    spans.push([top, bottom]);
+    spans.sort((a, b) => a[0] - b[0]);
+    const full = [];
+    for (const [from, to] of spans) {
+      const last = full.at(-1);
+      if (last && from - last[1] < BLANK) last[1] = Math.max(last[1], to); else full.push([from, to]);
+    }
+    const covered = (from, to) => {                     // how much of from..to has content now
+      let lo = 0, hi = full.length, sum = 0;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (full[mid][1] < from) lo = mid + 1; else hi = mid; }
+      for (; lo < full.length && full[lo][0] < to; lo++) sum += Math.min(to, full[lo][1]) - Math.max(from, full[lo][0]);
+      return sum;
+    };
+
+    const live = new Map(read.items.map((it) => [it.src, it.full]));
+    for (const m of [...read.headings, ...read.rules]) if (!live.has(m.src)) live.set(m.src, undefined);
+    const settling = performance.now() - moved < 5000;
+    const growth = size.height - old.size.height;       // happens around the view, so it pushes down what is below
+    const middle = (top + bottom) / 2;
+    const keep = (list) => list.flatMap((it) => {
+      if (live.has(it.src) && live.get(it.src) === it.full) return [];   // still on the page
+      if (settling && before.has(it.src)) return [];
+      const shift = it.y > middle - Math.max(0, growth) ? growth : 0;
+      const y = it.y + shift;
+      if (y < 0 || y + it.h > size.height + 1 || covered(y, y + it.h) > it.h * 0.2) return [];
+      if (!shift) return [it];
+      const moved = { ...it, y };
+      if (it.clip) moved.clip = { ...it.clip, y: it.clip.y + shift };
+      if (it.m) moved.m = [...it.m.slice(0, 5), it.m[5] + shift];
+      return [moved];
+    });
+
+    let kept = keep(old.items);
+    if (kept.length > MAX_NODES) {
+      const far = (it) => Math.abs(it.y - middle);
+      kept = kept.sort((a, b) => far(a) - far(b)).slice(0, MAX_NODES).sort((a, b) => a.y - b.y);
+    }
+    return {
+      size,
+      items: read.items.concat(kept),
+      rules: read.rules.concat(keep(old.rules)),
+      headings: read.headings.concat(keep(old.headings)).sort(byImportance),
+    };
+  }
+
+  // ---------- Recognising chats ----------
+
+  // Find the bubbles of a chat by looks: rounded boxes of one colour that line up on the right,
+  // start well inside the column, and have nothing beside them.
+  function findBubbles(items, texts) {
+    const wide = texts.filter((t) => t.w > map.span.w * 0.4);
+    if (!wide.length) return [];
+    const left = wide.reduce((min, t) => Math.min(min, t.x), Infinity);
+    const groups = new Map();
+    for (const it of items) {
+      if (it.kind !== 'box' || it.control || it.radius < 8 || it.w < 40 || it.h < 24) continue;
+      const right = it.x + it.w;
+      if (it.x - left < (right - left) * 0.08) continue;
+      const key = `${it.color} ${Math.round(right / 4)}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(it);
+    }
+    const best = [...groups.values()].sort((a, b) => b.length - a.length)[0] || [];
+    const alone = best.filter((b) => !texts.some((t) => t.x + t.w <= b.x && t.y < b.y + b.h && t.y + t.h > b.y));
+    return alone.length >= 2 && alone.length >= best.length * 0.6 ? alone : [];
+  }
+
+  // The messages of a chat, each named after its first words. Empty if this isn't a chat.
+  function findMessages(items, headings) {
+    const texts = items.filter((it) => it.kind === 'text');
+    const yours = new Map();                       // message -> its place and text
+    const add = (key, it) => {
+      const m = yours.get(key);
+      if (!m) yours.set(key, { y: it.y, end: it.y + it.h, parts: [] });
+      else { m.y = Math.min(m.y, it.y); m.end = Math.max(m.end, it.y + it.h); }
+    };
+    for (const it of items) if (it.msg) add(it.msg, it);
+    if (!yours.size) for (const b of findBubbles(items, texts)) add(b, b);
+    if (!yours.size) return [];
+
+    const turns = [...yours.values()].sort((a, b) => a.y - b.y);
+    for (const t of turns) t.reply = [];
+    for (const t of texts) {
+      let lo = 0, hi = turns.length;               // the last message that starts above this text
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (turns[mid].y <= t.y + 1) lo = mid + 1; else hi = mid; }
+      const turn = turns[lo - 1];
+      if (!turn || t.control) continue;
+      (t.y < turn.end ? turn.parts : turn.reply).push(t);
+    }
+    const opening = (parts) => {
+      const first = parts.reduce((a, b) => (b.y < a.y - 1 ? b : a));
+      const heading = headings.find((h) => h.y < first.y + first.h && h.y + h.h > first.y);
+      if (heading) return { text: heading.text, first };
+      let text = '', last = first;
+      for (const p of parts.slice(parts.indexOf(first))) {
+        if (text.length > 60 || p.y - last.y > last.h * 2) break;
+        text += (text && !/^[,.;:!?)]/.test(p.text) ? ' ' : '') + p.text;
+        last = p;
+      }
+      if (text.length > 70) text = `${text.slice(0, 70).replace(/\s+\S*$/, '')}…`;
+      return { text, first };
+    };
+    return turns.flatMap((t) => {
+      const found = [{ text: t.parts.length ? opening(t.parts).text : 'Attachment', y: t.y, end: t.end, yours: true }];
+      if (t.reply.length) {
+        const { text, first } = opening(t.reply);
+        found.push({ text, y: first.y, end: first.y + first.h });
+      }
+      return found;
+    });
+  }
+
   // ---------- Building ----------
 
   function scheduleBuild(delay = 350) {
@@ -501,8 +648,10 @@
     try {
       const read = await readPage(id);
       if (read && id === buildId) {
-        map = { ...read, span: contentSpan(read.items), tiles: new Map(), buckets: null, scale: 0, background: pageBackground() };
+        const all = keepUnloaded(read, map);
+        map = { ...all, span: contentSpan(all.items), tiles: new Map(), buckets: null, scale: 0, background: pageBackground() };
         map.ink = inkFor(map.background);
+        map.messages = findMessages(map.items, map.headings);
         if (listOpen) fillList();
         requestDraw();
       }
@@ -600,7 +749,8 @@
   function placeLabels(scale, height) {
     const taken = new Map();      // label positions, grouped into bands for quick lookups
     map.labels = [];
-    for (const m of map.headings) {
+    const yours = map.messages.filter((m) => m.yours).map((m) => ({ ...m, rank: 0, size: 0 }));
+    for (const m of [...yours, ...map.headings]) {
       const top = Math.max(0, Math.min(m.y * scale, height * scale - LABEL));
       const band = Math.floor(top / LABEL_GAP);
       const crowded = [band - 1, band, band + 1].some((b) => taken.get(b)?.some((t) => Math.abs(t - top) < LABEL_GAP));
@@ -746,15 +896,22 @@
   // ---------- List of headings ----------
 
   function fillList() {
-    const found = [...map.headings].sort((a, b) => a.y - b.y || a.x - b.x);
+    const { messages } = map;
+    const chat = messages.length > 0;
+    const found = map.headings
+      // A message that opens with a heading is already named after it.
+      .filter((h) => !messages.some((m) => m.y < h.y + h.h && m.end > h.y))
+      .sort((a, b) => a.y - b.y || a.x - b.x);
     const levels = [...new Set(found.map((h) => h.rank))].sort((a, b) => a - b);
-    const next = found.map((h) => ({ text: h.text, y: h.y, rtl: h.rtl, depth: Math.min(4, levels.indexOf(h.rank)) }));
+    const next = found.map((h) => ({ text: h.text, y: h.y, rtl: h.rtl, depth: Math.min(4, levels.indexOf(h.rank) + (chat ? 2 : 0)) }));
+    for (const m of messages) next.push({ text: m.text, y: m.y, depth: m.yours ? 0 : 1 });
     for (const rule of map.rules) {
-      if (rule.w < map.span.w * 0.3) continue;
+      if (chat || rule.w < map.span.w * 0.3) continue;
       // A divider just above a heading is drawn as a line. Any other gets its own button,
       // named after the text that follows it.
       const heads = found.some((h) => h.y >= rule.y && h.y - rule.y < 150);
-      const after = heads ? null : map.items.find((it) => it.kind === 'text' && it.y >= rule.y);
+      const after = heads ? null : map.items.reduce((best, it) =>
+        (it.kind === 'text' && it.y >= rule.y && (!best || it.y < best.y) ? it : best), null);
       if (heads) next.push({ line: true, y: rule.y });
       else if (after) next.push({ text: after.text, y: rule.y, divider: true, depth: 0 });
     }

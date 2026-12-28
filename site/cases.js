@@ -110,6 +110,52 @@ const CASES = (() => {
       },
     },
     {
+      id: 'unloading-chat', title: 'Chat that unloads',
+      expect: 'It starts at the end and removes messages you scroll away from. Scroll slowly up, then back down. The messages you passed stay on the map. The list button names each one by its first words.',
+      css: `${app} #chat{flex:1;overflow-y:auto} #turns{max-width:600px;margin:auto} .turn{padding:12px 0;overflow:hidden} .you{margin:0 0 16px auto;width:max-content;max-width:80%;background:#e8ebf0;padding:10px 16px;border-radius:12px} .reply{position:sticky;bottom:0;max-width:600px;margin:auto;background:#fff;border:2px solid #b3261e;border-radius:12px;padding:16px;box-sizing:border-box}`,
+      html: '<div id="chat"><div id="turns"></div><div class="reply">Reply box</div></div>',
+      run: () => {
+        const chat = document.getElementById('chat'), turns = document.getElementById('turns');
+        const asks = ['How do swifts sleep?', 'when should I look out for them', 'Can they land on the ground, or do they get stuck there?',
+          'what do they eat', 'Why are they so loud in the evening?', 'do the same birds come back every year', 'Where do they go in winter?'];
+        const heights = Array(40).fill(420), shown = new Map();      // 420 is a guess until a message is measured
+        const start = (i) => heights.slice(0, i).reduce((a, b) => a + b, 0);
+        const render = () => {
+          const want = new Set();
+          for (let i = 0, y = 0; i < heights.length; y += heights[i++]) {
+            if (y + heights[i] > chat.scrollTop - 200 && y < chat.scrollTop + chat.clientHeight + 200) want.add(i);
+          }
+          for (const [i, el] of shown) if (!want.has(i)) { el.remove(); shown.delete(i); }
+          for (const i of [...want].sort((a, b) => a - b)) {
+            if (shown.has(i)) continue;
+            const el = document.createElement('div');
+            el.className = 'turn';
+            el.innerHTML = `<div class="you">${asks[i % asks.length]}</div>${Array.from({ length: 1 + i % 4 }, (_, k) => para(i + k)).join('')}${i % 5 ? '' : `<h3>More about question ${i + 1}</h3>${para(i + 3, 1)}`}${i % 3 ? '' : swatch(i)}`;
+            const next = [...shown.keys()].filter((k) => k > i).sort((a, b) => a - b)[0];
+            turns.insertBefore(el, shown.get(next) || null);
+            shown.set(i, el);
+            const change = el.offsetHeight - heights[i];
+            const above = start(i) < chat.scrollTop;
+            heights[i] += change;
+            pad();
+            if (above) chat.scrollTop += change;
+          }
+          pad();
+        };
+        const pad = () => {
+          const ids = [...shown.keys()].sort((a, b) => a - b);
+          if (!ids.length) return;
+          turns.style.paddingTop = `${start(ids[0])}px`;
+          turns.style.paddingBottom = `${start(heights.length) - start(ids.at(-1) + 1)}px`;
+        };
+        chat.style.overflowAnchor = 'none';
+        turns.style.paddingTop = `${start(heights.length)}px`;
+        chat.scrollTop = chat.scrollHeight; render();
+        chat.scrollTop = chat.scrollHeight; render();
+        chat.addEventListener('scroll', render);
+      },
+    },
+    {
       id: 'constant-change', title: 'Constant changes',
       expect: 'A counter updates ten times a second. Scrolling stays smooth and the map doesn’t flicker.',
       css: 'main{padding:8px 24px} output{font:700 40px system-ui}', html: `<main><output>0</output>${sections(30)}</main>`,
@@ -133,7 +179,7 @@ const CASES = (() => {
     },
     {
       id: 'virtual-list', limit: true, title: 'Virtual list',
-      expect: 'The page only creates the rows you can see out of 2,000. The rest of the map is blank.',
+      expect: 'The page only creates the rows you can see out of 2,000. Rows you’ve scrolled past stay on the map, but the rest is blank.',
       css: '#list{position:relative;height:80000px} #list div{position:absolute;left:0;right:0;height:40px;line-height:40px;padding:0 24px;box-sizing:border-box} #list div:nth-child(odd){background:#dbe7ff}',
       html: '<div id="list"></div>',
       run: () => {

@@ -6,7 +6,7 @@ A Chrome extension that shows a bird's-eye minimap of the main scrollable area o
 
 - Click the map to jump, drag to scrub, or scroll the wheel over it.
 - The tab on the map's edge tucks it away and brings it back. Your choice is remembered.
-- The list button under that tab opens a clickable list of the page's headings and dividers, with your current section highlighted.
+- The list button under that tab opens a clickable list of the page's headings and dividers, with your current section highlighted. In chats it lists each message by its first words.
 - Headings are named on the map and dividers show as lines. Click a heading's name to jump to it.
 - **Alt+M** shows or hides it on the current site.
 - The toolbar popup sets on/off, width, side, and whether to fit the whole page.
@@ -36,7 +36,7 @@ The workflow zips the extension and publishes it on the Releases page. It fails 
 ## Limits
 
 - Very long pages slide past in the map, even with **Fit whole page** on.
-- Feeds that only load what is on screen leave blank areas in the map.
+- Chats and feeds that unload what is off screen stay on the map once you have scrolled past them, but parts you have never reached are blank.
 - Iframes appear as grey boxes, and apps with custom scrolling (such as Google Docs) are unlikely to be detected.
 
 ## Homepage
