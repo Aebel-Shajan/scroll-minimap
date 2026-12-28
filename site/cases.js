@@ -25,13 +25,13 @@ const CASES = (() => {
     },
     {
       id: 'headings', title: 'Headings and dividers',
-      expect: 'Chapters are named on the map, with topics between them where there’s room. Lines mark the dividers. Click a name to jump there. The hidden heading at the top isn’t shown.',
+      expect: 'Chapters are named on the map, with topics between them where there’s room. Lines mark the dividers. Click a name to jump there. The list button shows every chapter and topic. The hidden heading at the top isn’t in either.',
       css: 'main{padding:8px 24px} hr{margin:32px 0} .hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}',
       html: `<main><h2 class="hidden">Only for screen readers</h2>${['Life in the air', 'Nesting under old roofs and in the gaps of tall buildings', 'Migration', 'Screaming parties'].map((t, i) => `<h1>${t}</h1>${para(i)}${['Food', 'Weather', 'Sleep'].map((s, k) => `<h3>${s}</h3>${para(i + k)}${k === 1 ? '<h5>Small print</h5>' : ''}${para(k, 5)}`).join('')}<hr>`).join('')}</main>`,
     },
     {
       id: 'fake-headings', title: 'Headings by looks only',
-      expect: 'The page uses big text instead of real heading tags. The map names those lines anyway.',
+      expect: 'The page uses big text instead of real heading tags. The map and the list pick those lines out anyway.',
       css: 'main{padding:8px 24px} .big{font-size:26px;font-weight:700;margin-top:32px}',
       html: `<main>${['Arrival', 'Nest sites', 'Feeding', 'Leaving', 'Winter'].map((t, i) => `<div class="big">${t}</div>${para(i, 5)}${para(i + 1, 5)}`).join('')}</main>`,
     },

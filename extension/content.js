@@ -20,6 +20,7 @@
   let geo = null;               // last computed panel geometry
   let buildId = 0, building = false, stale = false, buildTimer = 0, lastCost = 0;
   let frame = 0, drag = null;
+  let listOpen = false, entries = [], picked = null;   // the clickable list of headings
   let opening = false;          // popped out, but the map is not drawn yet
 
   // ---------- Panel ----------
@@ -39,20 +40,36 @@
     .lens { position: absolute; left: 0; right: 0; top: 0; box-sizing: border-box;
             background: rgba(38,120,255,.16); border: 1.5px solid rgba(38,120,255,.85); }
     .panel:hover .lens { background: rgba(38,120,255,.24); }
-    button { all: unset; position: absolute; left: 0; width: ${TAB}px; height: ${TAB_HEIGHT}px;
+    .slider button { all: unset; position: absolute; left: 0; width: ${TAB}px; height: ${TAB_HEIGHT}px;
              pointer-events: auto; cursor: pointer; display: grid; place-items: center;
              background: #3a404b; border-radius: 5px 0 0 5px; opacity: .6; }
-    button:hover, button:focus-visible { opacity: 1; }
-    button:focus-visible { background: #2678ff; }
-    button::before { content: ''; width: 5px; height: 5px; border: solid #fff; border-width: 2px 2px 0 0;
+    .slider button:hover, .slider button:focus-visible, .slider button[aria-expanded=true] { opacity: 1; }
+    .slider button:focus-visible { background: #2678ff; }
+    .tab::before { content: ''; width: 5px; height: 5px; border: solid #fff; border-width: 2px 2px 0 0;
                      transform: translateX(-1px) rotate(45deg); }
     .left .panel { inset: 0 ${TAB}px 0 0; }
+    .lister::before { content: ''; width: 8px; height: 2px; background: #fff; box-shadow: 0 -4px #fff, 0 4px #fff; }
     .left button { left: auto; right: 0; border-radius: 0 5px 5px 0; }
-    .left button::before, .tucked button::before { transform: translateX(1px) rotate(-135deg); }
-    .left.tucked button::before { transform: translateX(-1px) rotate(45deg); }
+    .left .tab::before, .tucked .tab::before { transform: translateX(1px) rotate(-135deg); }
+    .left.tucked .tab::before { transform: translateX(-1px) rotate(45deg); }
     .tucked { transform: translateX(calc(100% - ${TAB}px)); }
     .left.tucked { transform: translateX(calc(${TAB}px - 100%)); }
     .tucked .panel { visibility: hidden; }
+    .list { position: fixed; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain;
+            pointer-events: auto; padding: 6px; border-radius: 8px; scrollbar-width: thin;
+            background: var(--paper); color: var(--ink); font: 13px/1.35 system-ui, sans-serif;
+            box-shadow: 0 0 0 1px rgba(128,128,128,.4), 0 6px 24px rgba(0,0,0,.25); }
+    .list[hidden] { display: none; }
+    .list button { all: unset; display: block; box-sizing: border-box; width: 100%; cursor: pointer;
+                   padding: 5px 8px 5px calc(8px + var(--depth) * 14px); border-radius: 4px;
+                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .list .top { font-weight: 650; }
+    .list .divider { opacity: .75; font-style: italic; }
+    .list button:hover { background: rgba(128,128,128,.2); }
+    .list button[aria-current] { background: rgba(38,120,255,.22); }
+    .list button:focus-visible { outline: 2px solid #2678ff; outline-offset: -2px; }
+    .list hr { all: unset; display: block; height: 1px; margin: 5px 8px; background: currentColor; opacity: .3; }
+    .list p { margin: 6px 8px; }
     @media (prefers-reduced-motion: reduce) { .slider, .panel { transition: none; } }
     @media print { :host { display: none !important; } }
   `);
@@ -67,9 +84,17 @@
   lens.className = 'lens';
   const tab = document.createElement('button');
   tab.type = 'button';
+  tab.className = 'tab';
+  const lister = document.createElement('button');
+  lister.type = 'button';
+  lister.className = 'lister';
+  const list = document.createElement('nav');
+  list.className = 'list';
+  list.hidden = true;
+  list.setAttribute('aria-label', 'Headings on this page');
   panel.append(canvas, lens);
-  slider.append(panel, tab);
-  root.append(slider);
+  slider.append(panel, tab, lister);
+  root.append(slider, list);
   const view = canvas.getContext('2d');
 
   const isOn = () => settings.enabled && !settings.hiddenHosts.includes(location.hostname);
@@ -469,7 +494,7 @@
     if (!host.isConnected) document.documentElement.append(host);
     if (!(followed && score(target))) { followed = false; setTarget(findScroller()); }
     if (!target) return;
-    if (settings.collapsed) { requestDraw(); return; }   // tucked away: only the button is needed
+    if (settings.collapsed && !listOpen) { requestDraw(); return; }   // tucked away: only the buttons are needed
 
     building = true; stale = false;
     const id = ++buildId;
@@ -478,6 +503,7 @@
       if (read && id === buildId) {
         map = { ...read, span: contentSpan(read.items), tiles: new Map(), buckets: null, scale: 0, background: pageBackground() };
         map.ink = inkFor(map.background);
+        if (listOpen) fillList();
         requestDraw();
       }
     } finally {
@@ -674,16 +700,33 @@
     const set = (k, v) => host.style.setProperty(k, `${v}px`, 'important');
     set('left', settings.side === 'left' ? Math.max(0, left) : right - width - TAB);
     set('top', top); set('width', width + TAB);
-    set('height', Math.min(room, Math.max(height, TAB_TOP + TAB_HEIGHT)));
+    set('height', Math.min(room, Math.max(height, TAB_TOP + TAB_HEIGHT * 2 + 2)));
     panel.style.bottom = 'auto';
     panel.style.height = `${height}px`;
-    tab.style.top = `${Math.max(0, Math.min(TAB_TOP, room - TAB_HEIGHT))}px`;
+    const tabTop = Math.max(0, Math.min(TAB_TOP, room - TAB_HEIGHT * 2 - 2));
+    tab.style.top = `${tabTop}px`;
+    lister.style.top = `${tabTop + TAB_HEIGHT + 2}px`;
+    lister.title = listOpen ? 'Close headings' : 'List headings';
+    lister.setAttribute('aria-label', lister.title);
+    lister.setAttribute('aria-expanded', listOpen);
     tab.title = tucked ? 'Show minimap' : 'Tuck minimap away';
     tab.setAttribute('aria-label', tab.title);
     slider.classList.toggle('left', settings.side === 'left');
     slider.classList.toggle('tucked', tucked);
     show(true);
     opening = false;
+    if (listOpen && map) {
+      const edge = (tucked ? 0 : width) + TAB + 6;       // sits beside the buttons
+      const listWidth = Math.min(280, right - left - edge - 8);
+      list.style.width = `${listWidth}px`;
+      list.style.left = `${settings.side === 'left' ? Math.max(0, left) + edge : right - edge - listWidth}px`;
+      list.style.top = `${top + 8}px`;
+      list.style.maxHeight = `${room - 16}px`;
+      list.style.setProperty('--paper', map.background);
+      list.style.setProperty('--ink', map.ink);
+      list.hidden = false;
+      markCurrent();
+    } else list.hidden = true;
     if (tucked) return;
     lens.style.height = `${lensHeight}px`;
     lens.style.transform = `translateY(${geo.lensTop}px)`;
@@ -700,10 +743,97 @@
     if (settings.labels) drawLabels(width, height, offset, dpr);
   }
 
+  // ---------- List of headings ----------
+
+  function fillList() {
+    const found = [...map.headings].sort((a, b) => a.y - b.y || a.x - b.x);
+    const levels = [...new Set(found.map((h) => h.rank))].sort((a, b) => a - b);
+    const next = found.map((h) => ({ text: h.text, y: h.y, rtl: h.rtl, depth: Math.min(4, levels.indexOf(h.rank)) }));
+    for (const rule of map.rules) {
+      if (rule.w < map.span.w * 0.3) continue;
+      // A divider just above a heading is drawn as a line. Any other gets its own button,
+      // named after the text that follows it.
+      const heads = found.some((h) => h.y >= rule.y && h.y - rule.y < 150);
+      const after = heads ? null : map.items.find((it) => it.kind === 'text' && it.y >= rule.y);
+      if (heads) next.push({ line: true, y: rule.y });
+      else if (after) next.push({ text: after.text, y: rule.y, divider: true, depth: 0 });
+    }
+    next.sort((a, b) => a.y - b.y);
+
+    const same = list.childElementCount && next.length === entries.length &&
+      next.every((e, i) => e.text === entries[i].text && e.depth === entries[i].depth && e.line === entries[i].line);
+    if (same) { next.forEach((e, i) => { entries[i].y = e.y; }); return; }   // keep focus and scroll position
+
+    entries = next;
+    picked = null;
+    list.replaceChildren(...entries.map((entry, i) => {
+      if (entry.line) return document.createElement('hr');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = b.title = entry.text;
+      b.dir = entry.rtl ? 'rtl' : 'auto';
+      b.className = entry.divider ? 'divider' : entry.depth === 0 ? 'top' : '';
+      b.style.setProperty('--depth', entry.depth);
+      b.addEventListener('click', () => {
+        scrollToLabel(entries[i]);
+        picked = { entry: entries[i], at: target.scrollTop };
+        requestDraw();
+      });
+      entry.button = b;
+      return b;
+    }));
+    if (!entries.some((e) => e.button)) {
+      const p = document.createElement('p');
+      p.textContent = 'No headings on this page.';
+      list.replaceChildren(p);
+    }
+  }
+
+  // Highlight the section being read, or the one just clicked if the page couldn't scroll that far.
+  function markCurrent() {
+    if (picked && Math.abs(picked.at - target.scrollTop) > 2) picked = null;
+    const line = target.scrollTop + headroom() + 4;
+    const now = picked?.entry || entries.findLast((e) => e.button && e.y <= line);
+    for (const e of entries) {
+      if (!e.button || (e === now) === e.button.hasAttribute('aria-current')) continue;
+      if (e !== now) { e.button.removeAttribute('aria-current'); continue; }
+      e.button.setAttribute('aria-current', 'true');
+      if (list.matches(':hover')) continue;         // don't move the list under the pointer
+      const { offsetTop, offsetHeight } = e.button;
+      if (offsetTop < list.scrollTop || offsetTop + offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = offsetTop - list.clientHeight / 2;
+      }
+    }
+  }
+
+  function toggleList(open = !listOpen) {
+    if (open === listOpen) return;
+    listOpen = open;
+    if (!open && root.activeElement && list.contains(root.activeElement)) lister.focus();
+    if (open && map) fillList();
+    requestDraw();
+    if (open) scheduleBuild(0);       // nothing is read while tucked away, so catch up now
+  }
+
+  lister.addEventListener('click', () => toggleList());
+  for (const el of [lister, list]) el.addEventListener('mousedown', (e) => e.preventDefault());
+  list.addEventListener('keydown', (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const buttons = entries.filter((x) => x.button).map((x) => x.button);
+    buttons[buttons.indexOf(root.activeElement) + step]?.focus();
+  });
+  host.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });   // no page shortcuts
+  host.addEventListener('wheel', (e) => e.stopPropagation());
+  addEventListener('pointerdown', (e) => { if (listOpen && !e.composedPath().includes(host)) toggleList(false); }, true);
+  addEventListener('keydown', (e) => { if (listOpen && e.key === 'Escape') toggleList(false); }, true);
+
   // ---------- Navigation ----------
 
   // Leave room above the heading, since many sites pin a bar to the top.
-  const scrollToLabel = (l) => scrollToY(l.y - Math.min(90, target.clientHeight * 0.12));
+  const headroom = () => Math.min(90, target.clientHeight * 0.12);
+  const scrollToLabel = (l) => scrollToY(l.y - headroom());
 
   const scrollToY = (y) => target.scrollTo({ top: y, left: target.scrollLeft, behavior: 'instant' });
 
