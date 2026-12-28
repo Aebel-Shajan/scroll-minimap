@@ -5,5 +5,6 @@ const MINIMAP_DEFAULTS = {
   width: 120,        // px
   side: 'right',     // 'right' | 'left'
   collapsed: false,  // tucked away at the edge, with only its button showing
+  labels: true,      // name headings and mark dividers on the map
   fit: false,        // true: squeeze the whole page into view; false: slide, like VS Code
 };

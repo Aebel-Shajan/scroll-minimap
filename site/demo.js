@@ -17,6 +17,7 @@ const $ = (id) => document.getElementById(id);
   applyWidth(width);
 
   $('width').oninput = (e) => { applyWidth(e.target.value); set({ width: Number(e.target.value) }); };
+  $('labels').onchange = (e) => set({ labels: e.target.checked });
   $('shown').onchange = (e) => set({ enabled: e.target.checked });
   for (const radio of form.elements.side) {
     radio.onchange = () => { document.documentElement.dataset.side = radio.value; set({ side: radio.value }); };

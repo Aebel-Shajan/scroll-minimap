@@ -6,6 +6,7 @@ A Chrome extension that shows a bird's-eye minimap of the main scrollable area o
 
 - Click the map to jump, drag to scrub, or scroll the wheel over it.
 - The tab on the map's edge tucks it away and brings it back. Your choice is remembered.
+- Headings are named on the map and dividers show as lines. Click a heading's name to jump to it.
 - **Alt+M** shows or hides it on the current site.
 - The toolbar popup sets on/off, width, side, and whether to fit the whole page.
 

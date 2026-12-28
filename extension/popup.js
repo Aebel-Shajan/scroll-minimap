@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 
   $('enabled').checked = settings.enabled;
   $('fit').checked = settings.fit;
+  $('labels').checked = settings.labels;
   $('width').value = settings.width;
   $('side').value = settings.side;
 
@@ -20,6 +21,7 @@ const $ = (id) => document.getElementById(id);
   }
 
   $('enabled').onchange = (e) => chrome.storage.sync.set({ enabled: e.target.checked });
+  $('labels').onchange = (e) => chrome.storage.sync.set({ labels: e.target.checked });
   $('fit').onchange = (e) => chrome.storage.sync.set({ fit: e.target.checked });
   $('width').onchange = (e) => chrome.storage.sync.set({ width: Number(e.target.value) });
   $('side').onchange = (e) => chrome.storage.sync.set({ side: e.target.value });

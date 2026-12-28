@@ -7,6 +7,8 @@
   const SLICE_MS = 8;           // work per chunk, so the page stays responsive
   const TILE = 400;             // height of a cached minimap tile, in px
   const MAX_TILES = 30;
+  const LABEL = 13;             // height of a heading label on the map, in px
+  const LABEL_GAP = 24;         // least distance between labels, so they never bury the map
   const TAB = 14;               // width of the pop in/out button, in px
   const TAB_HEIGHT = 48;
   const TAB_TOP = 64;           // below most site headers
@@ -227,8 +229,32 @@
     });
   }
 
+  // False for things only screen readers see, or that are scrolled out of a clipped box.
+  function onPage({ x, y, w, h, clip }) {
+    if (w < 4 || x + w <= 0 || y + h <= 0) return false;
+    if (!clip) return true;
+    const seen = intersect(clip, { x, y, w, h });
+    return seen.w >= 4 && seen.h >= Math.min(h, 4);
+  }
+
+  function pickHeadings(headings, bigText, letters) {
+    const tidy = (list) => list
+      .map((m) => ({ ...m, text: m.text.replace(/\s+/g, ' ').replace(/\s*[#¶§]\s*$/, '').trim() }))
+      .filter((m) => m.h >= 4 && onPage(m) && /\p{L}/u.test(m.text));
+    let found = tidy(headings);
+    if (found.length < 2) {
+      // The page has no real headings, so go by looks: short text clearly bigger than the body text.
+      const body = [...letters].sort((a, b) => b[1] - a[1])[0]?.[0] || 16;
+      const big = tidy(bigText).filter((m) => m.size >= body * 1.3 && m.text.length >= 3);
+      if (big.length > found.length) found = big;
+    }
+    return found.sort((a, b) => a.rank - b.rank || b.size - a.size || a.y - b.y);   // most important first
+  }
+
   async function readPage(id) {
     const items = [];
+    const headings = [], rules = [], bigText = [];
+    const letters = new Map();                 // font size -> characters, to find the body text size
     const range = document.createRange();
     let o = origin(), seen = 0, sliceStart = performance.now(), cost = 0;
 
@@ -256,6 +282,12 @@
         } else rects.push({ left: r.left, top: r.top, width: r.width, height: r.height });
       }
       if (!rects.length) return;
+      const size = parseFloat(up.text.size), chars = node.data.trim().length;
+      letters.set(size, (letters.get(size) || 0) + chars);
+      if (chars <= 120 && size >= 17) {
+        const r = rects[0];
+        bigText.push({ text: node.data, rank: 3, size, x: r.left - o.x, y: r.top - o.y + up.dy, w: r.width, h: r.height, clip: up.clip, rtl: up.text.dir === 'rtl' });
+      }
       const lines = splitLines(node.data, rects, up.text.pre);
       rects.forEach((r, i) => {
         if (!lines[i]) return;
@@ -302,6 +334,14 @@
       const here = { alpha, dy, clip: up.clip, text: null };
       const visible = cs.visibility === 'visible';
       const svg = el instanceof SVGElement;
+      if (visible && !isTop && !contents) {
+        const role = el.getAttribute('role');
+        const level = /^h[1-6]$/.test(el.localName) ? Number(el.localName[1])
+          : role === 'heading' ? Number(el.getAttribute('aria-level')) || 2 : 0;
+        const mark = { x, y, w: r.width, h: r.height, clip: up.clip, rtl: cs.direction === 'rtl' };
+        if (level) headings.push({ ...mark, text: el.textContent, rank: level, size: parseFloat(cs.fontSize) });
+        else if ((el.localName === 'hr' || role === 'separator') && r.width > r.height * 4) rules.push(mark);
+      }
 
       if (visible && svg && /^(path|rect|circle|ellipse|line|polyline|polygon)$/.test(el.localName)) {
         try { readShape(el, cs, here); } catch { /* malformed shape */ }
@@ -354,7 +394,7 @@
       if (visible) {
         const color = svg ? cs.fill : cs.color;
         if (!isClear(color)) {
-          here.text = { font: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`, color, dir: cs.direction,
+          here.text = { font: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`, color, dir: cs.direction, size: cs.fontSize,
                         upper: cs.textTransform === 'uppercase', pre: cs.whiteSpace.startsWith('pre') || cs.whiteSpace === 'break-spaces' };
         }
       }
@@ -385,7 +425,7 @@
       }
     }
     lastCost = cost + performance.now() - sliceStart;
-    return items;
+    return { items, rules: rules.filter(onPage), headings: pickHeadings(headings, bigText, letters) };
   }
 
   // The horizontal span worth showing: leaves out empty margins beside a centred column.
@@ -434,9 +474,10 @@
     building = true; stale = false;
     const id = ++buildId;
     try {
-      const items = await readPage(id);
-      if (items && id === buildId) {
-        map = { items, span: contentSpan(items), tiles: new Map(), buckets: null, scale: 0, background: pageBackground() };
+      const read = await readPage(id);
+      if (read && id === buildId) {
+        map = { ...read, span: contentSpan(read.items), tiles: new Map(), buckets: null, scale: 0, background: pageBackground() };
+        map.ink = inkFor(map.background);
         requestDraw();
       }
     } finally {
@@ -508,6 +549,7 @@
     if (map.scale === scale && map.dpr === dpr) return;
     Object.assign(map, { scale, dpr, buckets: new Map() });
     map.tiles.clear();
+    placeLabels(scale, height);
     const last = Math.floor(height * scale / TILE);
     for (const it of map.items) {
       const from = Math.max(0, Math.floor(it.y * scale / TILE));
@@ -517,6 +559,85 @@
         map.buckets.get(i).push(it);
       }
     }
+  }
+
+  // Black or white, whichever reads better on the given background.
+  function inkFor(background) {
+    const ctx = new OffscreenCanvas(1, 1).getContext('2d');
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    return r * 0.299 + g * 0.587 + b * 0.114 > 140 ? '#000' : '#fff';
+  }
+
+  // Choose which headings get a label. Where they are crowded, the most important win.
+  function placeLabels(scale, height) {
+    const taken = new Map();      // label positions, grouped into bands for quick lookups
+    map.labels = [];
+    for (const m of map.headings) {
+      const top = Math.max(0, Math.min(m.y * scale, height * scale - LABEL));
+      const band = Math.floor(top / LABEL_GAP);
+      const crowded = [band - 1, band, band + 1].some((b) => taken.get(b)?.some((t) => Math.abs(t - top) < LABEL_GAP));
+      if (crowded) continue;
+      if (!taken.has(band)) taken.set(band, []);
+      taken.get(band).push(top);
+      const readable = m.size * scale >= 9;   // already legible in the map itself
+      map.labels.push({ text: m.text, y: m.y, top, height: readable ? Math.max(LABEL, m.h * scale) : LABEL, major: m.rank <= 2, readable, rtl: m.rtl });
+    }
+    map.lines = [];
+    let last = -Infinity;
+    for (const m of map.rules.sort((a, b) => a.y - b.y)) {
+      const top = m.y * scale;
+      if (m.w < map.span.w * 0.3 || top - last < 6) continue;
+      map.lines.push(last = top);
+    }
+  }
+
+  function drawLabels(width, height, offset, dpr) {
+    view.save();
+    view.scale(dpr, dpr);
+    view.fillStyle = map.ink;
+    view.globalAlpha = 0.55;
+    for (const top of map.lines) {
+      const y = Math.round(top - offset);
+      if (y > -2 && y < height) view.fillRect(0, y, width, 1.5);
+    }
+    if (width >= 70) {
+      view.textBaseline = 'middle';
+      for (const l of map.labels) {
+        const y = Math.round(l.top - offset);
+        if (l.readable || y < -LABEL || y > height) continue;
+        view.font = `${l.major ? 700 : 500} 10px system-ui, sans-serif`;
+        l.fitted ??= shorten(l.text, width - 9);
+        const w = l.major ? width : view.measureText(l.fitted).width + 9;
+        view.textAlign = l.rtl ? 'right' : 'left';
+        view.direction = l.rtl ? 'rtl' : 'ltr';
+        view.globalAlpha = 1;
+        view.fillStyle = map.background;
+        view.fillRect(l.rtl ? width - w : 0, y, w, LABEL);
+        view.fillStyle = map.ink;
+        if (l.major) { view.globalAlpha = 0.35; view.fillRect(0, y, width, 1); }
+        view.globalAlpha = 1;
+        view.fillText(l.fitted, l.rtl ? width - 4 : 4, y + LABEL / 2 + 0.5);
+      }
+    }
+    view.restore();
+  }
+
+  function shorten(text, room) {
+    if (view.measureText(text).width <= room) return text;
+    let lo = 0, hi = Math.min(text.length, 80);
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (view.measureText(`${text.slice(0, mid)}…`).width <= room) lo = mid; else hi = mid - 1;
+    }
+    return `${text.slice(0, lo).trimEnd()}…`;
+  }
+
+  function labelAt(clientY) {
+    if (!settings.labels || !geo || !map?.labels || geo.width < 70) return null;
+    const y = clientY - panel.getBoundingClientRect().top + geo.offset;
+    return map.labels.find((l) => y >= l.top && y < l.top + l.height) || null;
   }
 
   function requestDraw() {
@@ -548,7 +669,7 @@
     const height = Math.round(Math.min(room, mapHeight));
     const offset = Math.max(0, mapHeight - height) * Math.min(1, Math.max(0, scrollTop / range));
     const lensHeight = Math.max(6, clientHeight * scale);
-    geo = { scale, height, offset, range, lensHeight, lensTop: scrollTop * scale - offset, clientHeight };
+    geo = { scale, width, height, offset, range, lensHeight, lensTop: scrollTop * scale - offset, clientHeight };
 
     const set = (k, v) => host.style.setProperty(k, `${v}px`, 'important');
     set('left', settings.side === 'left' ? Math.max(0, left) : right - width - TAB);
@@ -576,9 +697,13 @@
     for (let i = Math.floor(offset / TILE); i * TILE < offset + height; i++) {
       view.drawImage(tile(i, width, dpr), 0, Math.round((i * TILE - offset) * dpr));
     }
+    if (settings.labels) drawLabels(width, height, offset, dpr);
   }
 
   // ---------- Navigation ----------
+
+  // Leave room above the heading, since many sites pin a bar to the top.
+  const scrollToLabel = (l) => scrollToY(l.y - Math.min(90, target.clientHeight * 0.12));
 
   const scrollToY = (y) => target.scrollTo({ top: y, left: target.scrollLeft, behavior: 'instant' });
 
@@ -595,18 +720,33 @@
     if (e.button !== 0 || !geo || !target) return;
     e.preventDefault();
     const y = e.clientY - panel.getBoundingClientRect().top;
-    if (y < geo.lensTop || y > geo.lensTop + geo.lensHeight) {
+    const label = labelAt(e.clientY);
+    const inLens = y >= geo.lensTop && y <= geo.lensTop + geo.lensHeight;
+    if (!inLens && label) scrollToLabel(label);
+    else if (!inLens) {
       scrollToY((y + geo.offset) / geo.scale - geo.clientHeight / 2);   // jump, centred on the click
     }
-    drag = { y: e.clientY, from: target.scrollTop };
+    // Inside the box a press may be the start of a drag, so a label there waits for the release.
+    drag = { y: e.clientY, from: target.scrollTop, label: inLens ? label : null };
     panel.setPointerCapture(e.pointerId);
   });
   panel.addEventListener('pointermove', (e) => {
-    if (!drag || !target) return;
+    if (!drag) {
+      const title = labelAt(e.clientY)?.text || '';
+      if (panel.title !== title) panel.title = title;      // the full heading, if the label is cut short
+      return;
+    }
+    if (!target) return;
+    if (drag.label && Math.abs(e.clientY - drag.y) < 4) return;
+    drag.label = null;
     const travel = Math.max(1, geo.height - geo.lensHeight);
     scrollToY(drag.from + (e.clientY - drag.y) * geo.range / travel);
   });
-  for (const type of ['pointerup', 'pointercancel']) panel.addEventListener(type, () => { drag = null; });
+  panel.addEventListener('pointerup', () => {
+    if (drag?.label && target) scrollToLabel(drag.label);
+    drag = null;
+  });
+  panel.addEventListener('pointercancel', () => { drag = null; });
   for (const type of ['click', 'pointerdown', 'mousedown', 'mouseup']) host.addEventListener(type, (e) => e.stopPropagation());
   panel.addEventListener('wheel', (e) => {
     if (e.ctrlKey || !target) return;
