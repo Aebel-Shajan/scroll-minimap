@@ -27,7 +27,7 @@ jobs:
         run: |
           mkdir site/extension
           cp extension/settings.js extension/content.js site/extension/
-          cp extension/icons/128.png site/icon.png
+          cp extension/icons/48.png site/icon.png
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

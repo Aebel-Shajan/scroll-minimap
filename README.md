@@ -4,6 +4,8 @@ A Chrome extension that shows a bird's-eye minimap of the main scrollable area o
 
 **[Homepage and live demo](https://aebel-shajan.github.io/scroll-minimap/)**
 
+![The minimap beside an article, with a blue box marking the visible part](store/screenshot-1-map.png)
+
 - Click the map to jump, drag to scrub, or scroll the wheel over it.
 - The tab on the map's edge tucks it away and brings it back. Your choice is remembered.
 - The list button under that tab opens a clickable list of the page's headings and dividers, with your current section highlighted. In chats it lists each message by its first words.
@@ -44,3 +46,7 @@ The workflow zips the extension and publishes it on the Releases page. It fails 
 `site/` is published to GitHub Pages whenever it or the extension changes. Its live demo runs the real scripts from `extension/`, which the workflow copies in.
 
 The test cases on the homepage live in `site/cases.js`. Add an entry there to add a case.
+
+## Chrome Web Store
+
+`store/` holds the listing images and `listing.md`, the text to paste into the dashboard. To redraw the images after changing the extension, run `python store/source/render.py`.
